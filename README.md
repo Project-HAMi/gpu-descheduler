@@ -47,7 +47,7 @@ helm install gpu-descheduler ./chart --namespace kube-system --create-namespace
 
 Everything goes into the namespace you pass with `--namespace`. The chart runs one replica and refuses more, because the webhook matches placements from the leader's memory.
 
-The webhook needs no cert-manager. The descheduler creates a CA and a certificate for its Service, keeps them in the `gpu-descheduler-webhook-cert` Secret, adds the CA to its MutatingWebhookConfiguration, and renews the certificate 90 days before it expires. To take the certificate from cert-manager instead, set `certManager.enabled=true` and `certManager.issuerName` to a ClusterIssuer.
+The webhook needs no cert-manager. The descheduler creates a CA and a certificate for its Service, keeps them in the `gpu-descheduler-webhook-cert` Secret, adds the CA to its MutatingWebhookConfiguration, and renews the certificate 90 days before it expires. If the Secret is deleted, running Pods keep serving, but a restarted Pod stays not ready until the Secret exists again: recreate it with `helm upgrade` or `kubectl create secret generic gpu-descheduler-webhook-cert -n <namespace>`, and the descheduler fills it with a new CA. To take the certificate from cert-manager instead, set `certManager.enabled=true` and `certManager.issuerName` to a ClusterIssuer.
 
 Check that it runs:
 
