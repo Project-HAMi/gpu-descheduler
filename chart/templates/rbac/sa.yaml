@@ -1,14 +1,17 @@
-# A pre-install hook only: Helm deletes and recreates a hook on every run,
-# and a recreated ServiceAccount gets a new UID, which invalidates the token
-# of the running Pod. It stays a hook so upgrades of existing releases do not
-# fail on a ServiceAccount the release does not own.
+{{- $name := include "gpu-descheduler-webhook.fullname" . }}
+{{- $namespace := include "gpu-descheduler-webhook.namespace" . }}
+# Helm deletes and recreates a hook every time it runs, and a recreated
+# ServiceAccount gets a new UID, which invalidates the token of the running
+# Pod. So upgrades create it only when it is missing, as after a rename. It
+# stays a hook so upgrades of existing releases do not fail on a
+# ServiceAccount the release does not own.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "gpu-descheduler-webhook.fullname" . }}
-  namespace: {{ include "gpu-descheduler-webhook.namespace" . }}
+  name: {{ $name }}
+  namespace: {{ $namespace }}
   annotations:
-    "helm.sh/hook": pre-install
+    "helm.sh/hook": pre-install{{ if not (lookup "v1" "ServiceAccount" $namespace $name) }},pre-upgrade{{ end }}
     "helm.sh/hook-weight": "-5"
   labels:
     {{- include "gpu-descheduler-webhook.labels" . | nindent 4 }}
