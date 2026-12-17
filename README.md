@@ -121,6 +121,8 @@ Before it evicts `evictPod`, the controller checks the target GPUs. They must ex
 
 If the eviction is refused, for example by a PodDisruptionBudget, the placement fails and the eviction is not retried.
 
+An evicted Job Pod counts against the Job's `backoffLimit`, unless the Job's `podFailurePolicy` ignores the `DisruptionTarget` condition.
+
 The freed capacity is not reserved. Another Pod can take it before the replacement is scheduled. See [#10](https://github.com/Project-HAMi/gpu-descheduler/issues/10). A reservation in the HAMi scheduler is planned in [Project-HAMi/HAMi#3541](https://github.com/Project-HAMi/HAMi/issues/3541).
 
 ### Phases
