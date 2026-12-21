@@ -21,10 +21,17 @@ const (
 	systemCriticalPriority = 2000000000
 )
 
+const (
+	useUUIDAnnotation = "nvidia.com/use-gpuuuid"
+	// placementAnnotation is set by the webhook when it pins a replacement Pod
+	// with useUUIDAnnotation.
+	placementAnnotation = "hami.placement.com/placement"
+)
+
 // The pins mirror HAMi's pkg/device/nvidia. A Pod that sets one chose its GPU
 // itself, so the planner does not choose another for it.
 var pinAnnotations = []string{
-	"nvidia.com/use-gpuuuid",
+	useUUIDAnnotation,
 	"nvidia.com/nouse-gpuuuid",
 	"nvidia.com/use-gputype",
 	"nvidia.com/nouse-gputype",
@@ -117,7 +124,11 @@ func Check(cfg Config, c Candidate, blocked *corev1.Pod, now time.Time) Reason {
 	if c.Devices[0].Mode != HamiCoreMode {
 		return NotHamiCore
 	}
+	_, placed := pod.Annotations[placementAnnotation]
 	for _, key := range pinAnnotations {
+		if placed && key == useUUIDAnnotation {
+			continue
+		}
 		if _, ok := pod.Annotations[key]; ok {
 			return Pinned
 		}

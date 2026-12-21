@@ -113,6 +113,15 @@ func TestCheck(t *testing.T) {
 		{name: "nouse-gputype", change: func(c *Candidate) { c.Pod.Annotations["nvidia.com/nouse-gputype"] = "L4" }, want: Pinned},
 		{name: "numa-bind", change: func(c *Candidate) { c.Pod.Annotations["nvidia.com/numa-bind"] = "true" }, want: Pinned},
 
+		{name: "pinned by an earlier placement", change: func(c *Candidate) {
+			c.Pod.Annotations["nvidia.com/use-gpuuuid"] = "GPU-0"
+			c.Pod.Annotations["hami.placement.com/placement"] = "GPU-0,node-1"
+		}, want: None},
+		{name: "own pin after an earlier placement", change: func(c *Candidate) {
+			c.Pod.Annotations["hami.placement.com/placement"] = "GPU-0,node-1"
+			c.Pod.Annotations["nvidia.com/use-gputype"] = "L4"
+		}, want: Pinned},
+
 		{name: "priority below the blocked Pod", blocked: func(p *corev1.Pod) { p.Spec.Priority = int32Ptr(200) }, want: None},
 		{name: "priority above the blocked Pod", blocked: func(p *corev1.Pod) { p.Spec.Priority = int32Ptr(50) }, want: HigherPriority},
 		{name: "blocked Pod without priority", blocked: func(p *corev1.Pod) { p.Spec.Priority = nil }, change: func(c *Candidate) { c.Pod.Spec.Priority = int32Ptr(1) }, want: HigherPriority},
