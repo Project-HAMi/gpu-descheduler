@@ -150,6 +150,29 @@ func TestPodsNotPendingForAGPU(t *testing.T) {
 	}
 }
 
+// refused.json is a Pod whose bind failed and that Filter then refused.
+func TestRefusedPodIsPending(t *testing.T) {
+	data, err := os.ReadFile("testdata/refused.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for reason, wantPending := range map[string]int{
+		corev1.PodReasonUnschedulable:  1,
+		corev1.PodReasonSchedulerError: 0, // HAMi still counts it until the next Filter
+	} {
+		c := captured(t)
+		c.pods.Items = make([]corev1.Pod, 1)
+		if err := json.Unmarshal(data, &c.pods.Items[0]); err != nil {
+			t.Fatal(err)
+		}
+		c.pods.Items[0].Status.Conditions[0].Reason = reason
+		s := build(t, c)
+		if len(s.Pending) != wantPending || len(s.Allocated) != 1-wantPending {
+			t.Errorf("%s: got %d pending and %d allocated Pods", reason, len(s.Pending), len(s.Allocated))
+		}
+	}
+}
+
 func TestNodesHAMiDoesNotSchedule(t *testing.T) {
 	c := captured(t)
 	c.nodes.Items[0].Status.Allocatable = nil
