@@ -125,6 +125,11 @@ func TestCheck(t *testing.T) {
 		{name: "two PDBs select the Pod", change: func(c *Candidate) {
 			c.PDBs = []policyv1.PodDisruptionBudget{pdb("team-a", workers, 1), pdb("team-a", &metav1.LabelSelector{}, 1)}
 		}, want: DisruptionBudget},
+		{name: "PDB status is stale", change: func(c *Candidate) {
+			stale := pdb("team-a", workers, 1)
+			stale.Generation, stale.Status.ObservedGeneration = 2, 1
+			c.PDBs = []policyv1.PodDisruptionBudget{stale}
+		}, want: DisruptionBudget},
 		{name: "PDB selects other Pods", change: func(c *Candidate) {
 			c.PDBs = []policyv1.PodDisruptionBudget{pdb("team-a", &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}}, 0)}
 		}, want: None},

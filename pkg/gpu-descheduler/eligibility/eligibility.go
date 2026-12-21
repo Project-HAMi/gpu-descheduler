@@ -173,8 +173,9 @@ func priority(pod *corev1.Pod) int32 {
 }
 
 // disruptionAllowed reports whether the PDB that selects the Pod allows one more
-// disruption. The Eviction API refuses a Pod that more than one PDB selects. A
-// PDB with a selector that does not parse blocks the move.
+// disruption. The Eviction API refuses a Pod that more than one PDB selects, or
+// whose PDB changed after its status was computed. A PDB with a selector that
+// does not parse blocks the move.
 func disruptionAllowed(pod *corev1.Pod, pdbs []policyv1.PodDisruptionBudget) bool {
 	matched := false
 	for i := range pdbs {
@@ -189,7 +190,7 @@ func disruptionAllowed(pod *corev1.Pod, pdbs []policyv1.PodDisruptionBudget) boo
 		if !selector.Matches(labels.Set(pod.Labels)) {
 			continue
 		}
-		if matched || pdb.Status.DisruptionsAllowed < 1 {
+		if matched || pdb.Status.DisruptionsAllowed < 1 || pdb.Status.ObservedGeneration < pdb.Generation {
 			return false
 		}
 		matched = true
