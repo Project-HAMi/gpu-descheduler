@@ -31,3 +31,13 @@ tests:
       - equal:
           path: rules[2].verbs
           value: ["get", "list", "watch"]
+
+  - it: lets the snapshot read Nodes
+    template: rbac/clusterrole.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["nodes"]
+            verbs: ["get", "list", "watch"]

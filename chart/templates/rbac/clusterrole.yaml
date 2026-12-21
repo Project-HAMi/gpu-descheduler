@@ -20,6 +20,10 @@ rules:
 - apiGroups: [""]
   resources: ["pods/eviction"]
   verbs: ["create"]
+# GPUs HAMi registers on each Node
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get","list","watch"]
 # HAMi scheduler discovery: the Service's metrics port, or a ready endpoint as fallback
 - apiGroups: [""]
   resources: ["services"]
