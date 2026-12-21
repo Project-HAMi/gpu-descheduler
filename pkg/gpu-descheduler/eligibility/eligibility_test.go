@@ -114,6 +114,8 @@ func TestCheck(t *testing.T) {
 		{name: "blocked Pod without priority", blocked: func(p *corev1.Pod) { p.Spec.Priority = nil }, change: func(c *Candidate) { c.Pod.Spec.Priority = int32Ptr(1) }, want: HigherPriority},
 		{name: "both without priority", blocked: func(p *corev1.Pod) { p.Spec.Priority = nil }, change: func(c *Candidate) { c.Pod.Spec.Priority = nil }, want: None},
 
+		{name: "system critical", blocked: func(p *corev1.Pod) { p.Spec.Priority = int32Ptr(2000000000) }, change: func(c *Candidate) { c.Pod.Spec.Priority = int32Ptr(2000000000) }, want: SystemCritical},
+
 		{name: "PDB allows a disruption", change: func(c *Candidate) {
 			c.PDBs = []policyv1.PodDisruptionBudget{pdb("team-a", workers, 1)}
 		}, want: None},

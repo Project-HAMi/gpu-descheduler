@@ -19,6 +19,9 @@ const (
 
 	// HamiCoreMode mirrors HAMi's pkg/device/nvidia.
 	HamiCoreMode = "hami-core"
+
+	// systemCriticalPriority is where Kubernetes' system priority classes start.
+	systemCriticalPriority = 2000000000
 )
 
 // The pins mirror HAMi's pkg/device/nvidia. A Pod that sets one chose its GPU
@@ -46,6 +49,7 @@ const (
 	NotSingleGPU         Reason = "NotSingleGPU"
 	NotHamiCore          Reason = "NotHamiCore"
 	Pinned               Reason = "Pinned"
+	SystemCritical       Reason = "SystemCritical"
 	HigherPriority       Reason = "HigherPriority"
 	DisruptionBudget     Reason = "DisruptionBudget"
 	Cooldown             Reason = "Cooldown"
@@ -118,6 +122,9 @@ func Check(cfg Config, c Candidate, blocked *corev1.Pod, now time.Time) Reason {
 		if _, ok := pod.Annotations[key]; ok {
 			return Pinned
 		}
+	}
+	if priority(pod) >= systemCriticalPriority {
+		return SystemCritical
 	}
 	if priority(pod) > priority(blocked) {
 		return HigherPriority
