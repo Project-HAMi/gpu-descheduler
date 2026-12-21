@@ -60,7 +60,8 @@ type Snapshot struct {
 }
 
 // Build reads Nodes and Pods from c. With the manager's client they come from
-// informers.
+// informers. It assumes HAMi's default resource names, memoryFactor,
+// defaultMemory and defaultCores.
 func Build(ctx context.Context, c client.Reader) (*Snapshot, error) {
 	var nodes corev1.NodeList
 	if err := c.List(ctx, &nodes); err != nil {
@@ -121,6 +122,8 @@ func (s *Snapshot) addPod(pod *corev1.Pod) {
 		return
 	}
 	// Until the init containers finish, HAMi counts the peak of both phases.
+	// A running scheduler keeps that peak for a Pod that is already terminating,
+	// a restarted one does not. The snapshot follows the restarted one.
 	effective := device.CollapseInitContainerUsage(pod, raw)
 	if util.AllNonSidecarInitContainersSucceeded(pod) {
 		effective = device.SteadyStateDeviceUsage(pod, raw)
