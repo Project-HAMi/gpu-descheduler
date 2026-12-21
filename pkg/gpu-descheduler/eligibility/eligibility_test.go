@@ -94,6 +94,9 @@ func TestCheck(t *testing.T) {
 		{name: "Pending", change: func(c *Candidate) { c.Pod.Status.Phase = corev1.PodPending }, want: NotReady},
 		{name: "not Ready", change: func(c *Candidate) { c.Pod.Status.Conditions[0].Status = corev1.ConditionFalse }, want: NotReady},
 		{name: "no Ready condition", change: func(c *Candidate) { c.Pod.Status.Conditions = nil }, want: NotReady},
+		{name: "no Ready transition time", change: func(c *Candidate) {
+			c.Pod.Status.Conditions[0].LastTransitionTime = metav1.Time{}
+		}, want: NotReady},
 		{name: "Ready for less than minPodAge", change: func(c *Candidate) {
 			c.Pod.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-9 * time.Minute))
 		}, want: TooYoung},

@@ -169,7 +169,7 @@ func readySince(pod *corev1.Pod) (time.Time, bool) {
 	}
 	for _, cond := range pod.Status.Conditions {
 		if cond.Type == corev1.PodReady {
-			return cond.LastTransitionTime.Time, cond.Status == corev1.ConditionTrue
+			return cond.LastTransitionTime.Time, cond.Status == corev1.ConditionTrue && !cond.LastTransitionTime.IsZero()
 		}
 	}
 	return time.Time{}, false
