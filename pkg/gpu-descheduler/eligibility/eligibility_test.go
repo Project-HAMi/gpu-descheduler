@@ -122,8 +122,8 @@ func TestCheck(t *testing.T) {
 		{name: "PDB allows none", change: func(c *Candidate) {
 			c.PDBs = []policyv1.PodDisruptionBudget{pdb("team-a", workers, 0)}
 		}, want: DisruptionBudget},
-		{name: "one of two PDBs allows none", change: func(c *Candidate) {
-			c.PDBs = []policyv1.PodDisruptionBudget{pdb("team-a", workers, 1), pdb("team-a", &metav1.LabelSelector{}, 0)}
+		{name: "two PDBs select the Pod", change: func(c *Candidate) {
+			c.PDBs = []policyv1.PodDisruptionBudget{pdb("team-a", workers, 1), pdb("team-a", &metav1.LabelSelector{}, 1)}
 		}, want: DisruptionBudget},
 		{name: "PDB selects other Pods", change: func(c *Candidate) {
 			c.PDBs = []policyv1.PodDisruptionBudget{pdb("team-a", &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}}, 0)}
