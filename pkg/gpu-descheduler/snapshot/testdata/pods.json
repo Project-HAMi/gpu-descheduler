@@ -1,0 +1,357 @@
+{
+ "apiVersion": "v1",
+ "kind": "PodList",
+ "items": [
+  {
+   "metadata": {
+    "name": "blocked",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "name": "app",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpucores": "30",
+        "nvidia.com/gpumem": "20k"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Pending"
+   }
+  },
+  {
+   "metadata": {
+    "name": "blocked-default",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "name": "app",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpucores": "100"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Pending"
+   }
+  },
+  {
+   "metadata": {
+    "name": "cpu-only",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "name": "app"
+     }
+    ],
+    "nodeName": "gpu-node-1"
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "name": "finished",
+    "namespace": "default",
+    "annotations": {
+     "hami.io/vgpu-devices-allocated": "GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,2000,0:;",
+     "hami.io/vgpu-node": "gpu-node-1"
+    }
+   },
+   "spec": {
+    "containers": [
+     {
+      "name": "app",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpumem": "2k"
+       }
+      }
+     }
+    ],
+    "nodeName": "gpu-node-1"
+   },
+   "status": {
+    "phase": "Succeeded"
+   }
+  },
+  {
+   "metadata": {
+    "name": "init-done",
+    "namespace": "default",
+    "annotations": {
+     "hami.io/vgpu-devices-allocated": "GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,3000,0:;GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,1500,0:;",
+     "hami.io/vgpu-node": "gpu-node-1"
+    }
+   },
+   "spec": {
+    "initContainers": [
+     {
+      "name": "init",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpumem": "3k"
+       }
+      }
+     }
+    ],
+    "containers": [
+     {
+      "name": "app",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpumem": "1500"
+       }
+      }
+     }
+    ],
+    "nodeName": "gpu-node-1"
+   },
+   "status": {
+    "phase": "Running",
+    "initContainerStatuses": [
+     {
+      "name": "init",
+      "state": {
+       "terminated": {
+        "exitCode": 0
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "name": "init-running",
+    "namespace": "default",
+    "annotations": {
+     "hami.io/vgpu-devices-allocated": "GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,6000,0:;GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,1000,0:;",
+     "hami.io/vgpu-node": "gpu-node-1"
+    }
+   },
+   "spec": {
+    "initContainers": [
+     {
+      "name": "init",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpumem": "6k"
+       }
+      }
+     }
+    ],
+    "containers": [
+     {
+      "name": "app",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpumem": "1k"
+       }
+      }
+     }
+    ],
+    "nodeName": "gpu-node-1"
+   },
+   "status": {
+    "phase": "Pending",
+    "initContainerStatuses": [
+     {
+      "name": "init",
+      "state": {
+       "running": {}
+      }
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "name": "percentage",
+    "namespace": "default",
+    "annotations": {
+     "hami.io/vgpu-devices-allocated": "GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,2457,0:;",
+     "hami.io/vgpu-node": "gpu-node-1"
+    }
+   },
+   "spec": {
+    "containers": [
+     {
+      "name": "app",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpumem-percentage": "10"
+       }
+      }
+     }
+    ],
+    "nodeName": "gpu-node-1"
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "name": "plain",
+    "namespace": "default",
+    "annotations": {
+     "hami.io/vgpu-devices-allocated": "GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,4000,20:;",
+     "hami.io/vgpu-node": "gpu-node-1"
+    }
+   },
+   "spec": {
+    "containers": [
+     {
+      "name": "app",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpucores": "20",
+        "nvidia.com/gpumem": "4k"
+       }
+      }
+     }
+    ],
+    "nodeName": "gpu-node-1"
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "name": "sidecar",
+    "namespace": "default",
+    "annotations": {
+     "hami.io/vgpu-devices-allocated": "GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,500,0:;GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,700,0:;",
+     "hami.io/vgpu-node": "gpu-node-1"
+    }
+   },
+   "spec": {
+    "initContainers": [
+     {
+      "name": "sidecar",
+      "restartPolicy": "Always",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpumem": "500"
+       }
+      }
+     }
+    ],
+    "containers": [
+     {
+      "name": "app",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpumem": "700"
+       }
+      }
+     }
+    ],
+    "nodeName": "gpu-node-1"
+   },
+   "status": {
+    "phase": "Running",
+    "initContainerStatuses": [
+     {
+      "name": "sidecar",
+      "state": {
+       "running": {}
+      }
+     }
+    ]
+   }
+  },
+  {
+   "metadata": {
+    "name": "terminating",
+    "namespace": "default",
+    "deletionTimestamp": "2026-12-22T22:05:08Z",
+    "annotations": {
+     "hami.io/vgpu-devices-allocated": "GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,800,0:;",
+     "hami.io/vgpu-node": "gpu-node-1"
+    }
+   },
+   "spec": {
+    "containers": [
+     {
+      "name": "app",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpumem": "800"
+       }
+      }
+     }
+    ],
+    "nodeName": "gpu-node-1"
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "name": "two-containers",
+    "namespace": "default",
+    "annotations": {
+     "hami.io/vgpu-devices-allocated": "GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,1000,10:;GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,1000,10:;",
+     "hami.io/vgpu-node": "gpu-node-1"
+    }
+   },
+   "spec": {
+    "containers": [
+     {
+      "name": "a",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpucores": "10",
+        "nvidia.com/gpumem": "1k"
+       }
+      }
+     },
+     {
+      "name": "b",
+      "resources": {
+       "limits": {
+        "nvidia.com/gpu": "1",
+        "nvidia.com/gpucores": "10",
+        "nvidia.com/gpumem": "1k"
+       }
+      }
+     }
+    ],
+    "nodeName": "gpu-node-1"
+   },
+   "status": {
+    "phase": "Running"
+   }
+  }
+ ]
+}

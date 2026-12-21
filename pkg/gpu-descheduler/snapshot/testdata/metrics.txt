@@ -1,0 +1,15 @@
+# HELP hami_gpu_core_allocated_ratio Device core allocated for a certain GPU
+# TYPE hami_gpu_core_allocated_ratio gauge
+hami_gpu_core_allocated_ratio{device_index="0",device_type="NVIDIA GeForce RTX 3090",device_uuid="GPU-90ab9533-11b9-e690-e642-d38534e40897",node="gpu-node-1",zone="vGPU"} 40
+# HELP hami_gpu_core_limit_ratio Device core limit for a certain GPU
+# TYPE hami_gpu_core_limit_ratio gauge
+hami_gpu_core_limit_ratio{device_index="0",device_type="NVIDIA GeForce RTX 3090",device_uuid="GPU-90ab9533-11b9-e690-e642-d38534e40897",node="gpu-node-1",zone="vGPU"} 100
+# HELP hami_gpu_memory_allocated_bytes Device memory allocated for a certain GPU
+# TYPE hami_gpu_memory_allocated_bytes gauge
+hami_gpu_memory_allocated_bytes{device_cores="100",device_index="0",device_type="NVIDIA GeForce RTX 3090",device_uuid="GPU-90ab9533-11b9-e690-e642-d38534e40897",node="gpu-node-1",zone="vGPU"} 1.8829279232e+10
+# HELP hami_gpu_memory_limit_bytes Device memory limit for a certain GPU
+# TYPE hami_gpu_memory_limit_bytes gauge
+hami_gpu_memory_limit_bytes{device_index="0",device_type="NVIDIA GeForce RTX 3090",device_uuid="GPU-90ab9533-11b9-e690-e642-d38534e40897",node="gpu-node-1",zone="vGPU"} 2.5769803776e+10
+# HELP hami_gpu_shared_count Number of containers sharing this GPU
+# TYPE hami_gpu_shared_count gauge
+hami_gpu_shared_count{device_index="0",device_type="NVIDIA GeForce RTX 3090",device_uuid="GPU-90ab9533-11b9-e690-e642-d38534e40897",node="gpu-node-1",zone="vGPU"} 9
