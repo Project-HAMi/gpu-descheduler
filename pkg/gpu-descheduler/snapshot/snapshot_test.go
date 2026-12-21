@@ -1,0 +1,180 @@
+package snapshot
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"reflect"
+	"testing"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// The files in testdata were captured together from a node with an RTX 3090
+// running HAMi v2.11.1, and cut down to the fields the snapshot reads.
+type cluster struct {
+	client.Reader
+	nodes corev1.NodeList
+	pods  corev1.PodList
+}
+
+func (c *cluster) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	switch l := list.(type) {
+	case *corev1.NodeList:
+		*l = c.nodes
+	case *corev1.PodList:
+		*l = c.pods
+	}
+	return nil
+}
+
+func captured(t *testing.T) *cluster {
+	t.Helper()
+	c := &cluster{}
+	for file, into := range map[string]any{"testdata/nodes.json": &c.nodes, "testdata/pods.json": &c.pods} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+func build(t *testing.T, c *cluster) *Snapshot {
+	t.Helper()
+	s, err := Build(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestUsageMatchesSchedulerMetrics(t *testing.T) {
+	s := build(t, captured(t))
+	f, err := os.Open("testdata/metrics.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]func(*GPU) int64{
+		"hami_gpu_memory_limit_bytes":     func(g *GPU) int64 { return g.Devmem << 20 },
+		"hami_gpu_memory_allocated_bytes": func(g *GPU) int64 { return g.UsedMem << 20 },
+		"hami_gpu_core_limit_ratio":       func(g *GPU) int64 { return g.Devcore },
+		"hami_gpu_core_allocated_ratio":   func(g *GPU) int64 { return g.UsedCores },
+		"hami_gpu_shared_count":           func(g *GPU) int64 { return g.UsedSlots },
+	} {
+		metrics := families[name].GetMetric()
+		if len(metrics) != 1 {
+			t.Fatalf("%s: got %d series, want 1", name, len(metrics))
+		}
+		labels := map[string]string{}
+		for _, l := range metrics[0].GetLabel() {
+			labels[l.GetName()] = l.GetValue()
+		}
+		gpu := s.Nodes[labels["node"]][labels["device_uuid"]]
+		if gpu == nil {
+			t.Fatalf("%s: no GPU for %v", name, labels)
+		}
+		if got, want := value(gpu), int64(metrics[0].GetGauge().GetValue()); got != want {
+			t.Errorf("%s: got %d, scheduler reports %d", name, got, want)
+		}
+	}
+}
+
+func TestGPUFieldsMissingFromMetrics(t *testing.T) {
+	gpus := build(t, captured(t)).Nodes["gpu-node-1"]
+	if len(gpus) != 1 {
+		t.Fatalf("got %d GPUs, want 1", len(gpus))
+	}
+	for _, gpu := range gpus {
+		if gpu.Count != 10 || gpu.Mode != "hami-core" || !gpu.Health || !gpu.Cordoned {
+			t.Errorf("got %+v", gpu)
+		}
+	}
+}
+
+func TestAllocatedPods(t *testing.T) {
+	got := map[string]int64{}
+	for _, p := range build(t, captured(t)).Allocated {
+		got[p.Name] = p.Devices[0].Usedmem
+	}
+	want := map[string]int64{
+		"plain": 4000, "two-containers": 2000, "percentage": 2457, "sidecar": 1200,
+		"init-running": 6000, "init-done": 1500, "terminating": 800,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestPendingPods(t *testing.T) {
+	got := map[string][]device.ContainerDeviceRequest{}
+	for _, p := range build(t, captured(t)).Pending {
+		got[p.Name] = p.Requests
+	}
+	want := map[string][]device.ContainerDeviceRequest{
+		"blocked": {{Nums: 1, Type: "NVIDIA", Memreq: 20000, Coresreq: 30}},
+		// Asks for one GPU only. HAMi's webhook added the cores.
+		"blocked-default": {{Nums: 1, Type: "NVIDIA", MemPercentagereq: 100, Coresreq: 100}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestPodsNotPendingForAGPU(t *testing.T) {
+	for name, change := range map[string]func(*corev1.Pod){
+		"no GPU request": func(p *corev1.Pod) { p.Spec.Containers[0].Resources.Limits = nil },
+		"bound":          func(p *corev1.Pod) { p.Spec.NodeName = "gpu-node-1" },
+		"terminating":    func(p *corev1.Pod) { p.DeletionTimestamp = &metav1.Time{} },
+	} {
+		c := captured(t)
+		c.pods.Items = c.pods.Items[:1] // blocked
+		change(&c.pods.Items[0])
+		if got := build(t, c).Pending; len(got) != 0 {
+			t.Errorf("%s: got %d pending Pods, want 0", name, len(got))
+		}
+	}
+}
+
+func TestNodesHAMiDoesNotSchedule(t *testing.T) {
+	c := captured(t)
+	c.nodes.Items[0].Status.Allocatable = nil
+	if s := build(t, c); len(s.Nodes) != 0 {
+		t.Errorf("node without an allocatable GPU: got %v", s.Nodes)
+	}
+
+	c = captured(t)
+	c.nodes.Items[0].Annotations[registerAnnotation] = `[{"id":"GPU-a","mode":"remote"},null,{"id":"GPU-b"}]`
+	gpus := build(t, c).Nodes["gpu-node-1"]
+	if len(gpus) != 1 || gpus["GPU-b"] == nil {
+		t.Errorf("remote and null GPUs: got %v", gpus)
+	}
+}
+
+func TestInvalidAnnotationsAreSkipped(t *testing.T) {
+	c := captured(t)
+	c.nodes.Items[0].Annotations[registerAnnotation] = "{"
+	for i := range c.pods.Items {
+		if c.pods.Items[i].Name == "plain" {
+			c.pods.Items[i].Annotations[allocatedAnnotation] = "GPU-a,NVIDIA,x,0:;"
+		}
+	}
+	s := build(t, c)
+	if len(s.Nodes) != 0 || len(s.Allocated) != 6 {
+		t.Errorf("got %d nodes and %d allocated Pods, want 0 and 6", len(s.Nodes), len(s.Allocated))
+	}
+}

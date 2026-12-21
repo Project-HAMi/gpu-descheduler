@@ -1,0 +1,20 @@
+{
+ "apiVersion": "v1",
+ "kind": "NodeList",
+ "items": [
+  {
+   "metadata": {
+    "name": "gpu-node-1",
+    "annotations": {
+     "hami.io/device-cordon": "GPU-90ab9533-11b9-e690-e642-d38534e40897",
+     "hami.io/node-nvidia-register": "[{\"id\":\"GPU-90ab9533-11b9-e690-e642-d38534e40897\",\"count\":10,\"devmem\":24576,\"devcore\":100,\"type\":\"NVIDIA GeForce RTX 3090\",\"mode\":\"hami-core\",\"health\":true}]"
+    }
+   },
+   "status": {
+    "allocatable": {
+     "nvidia.com/gpu": "10"
+    }
+   }
+  }
+ ]
+}
