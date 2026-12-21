@@ -121,6 +121,8 @@ kubectl get hamipodplacements -A
 
 如果驱逐被拒绝，比如被 PodDisruptionBudget 拒绝，placement 失败，不会重试驱逐。
 
+被驱逐的 Job Pod 会计入 Job 的 `backoffLimit`，除非 Job 的 `podFailurePolicy` 忽略 `DisruptionTarget` 条件。
+
 释放出来的容量不会预留。新 Pod 调度之前，别的 Pod 可能先占用。见 [#10](https://github.com/Project-HAMi/gpu-descheduler/issues/10)。HAMi 调度器中的容量预留计划在 [Project-HAMi/HAMi#3541](https://github.com/Project-HAMi/HAMi/issues/3541) 中实现。
 
 ### 阶段
