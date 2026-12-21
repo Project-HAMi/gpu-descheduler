@@ -10,6 +10,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 )
 
+const optInLabel = "hami.io/defrag-opt-in"
+
 var now = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 func int32Ptr(v int32) *int32 { return &v }
@@ -27,7 +29,7 @@ func movable() Candidate {
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace:       "team-a",
 				Name:            "worker-0",
-				Labels:          map[string]string{OptInLabel: "true", "app": "worker"},
+				Labels:          map[string]string{optInLabel: "true", "app": "worker"},
 				Annotations:     map[string]string{},
 				OwnerReferences: owner("apps/v1", "ReplicaSet"),
 			},
@@ -56,6 +58,7 @@ func pdb(namespace string, selector *metav1.LabelSelector, allowed int32) policy
 
 func TestCheck(t *testing.T) {
 	cfg := Config{
+		PodSelector:       labels.SelectorFromSet(labels.Set{optInLabel: "true"}),
 		NamespaceSelector: labels.SelectorFromSet(labels.Set{"defrag": "enabled"}),
 		MinPodAge:         10 * time.Minute,
 		Cooldown:          30 * time.Minute,
@@ -71,8 +74,9 @@ func TestCheck(t *testing.T) {
 	}{
 		{name: "movable", want: None},
 
-		{name: "no opt-in label", change: func(c *Candidate) { delete(c.Pod.Labels, OptInLabel) }, want: NotOptedIn},
-		{name: "opt-in label not true", change: func(c *Candidate) { c.Pod.Labels[OptInLabel] = "false" }, want: NotOptedIn},
+		{name: "no opt-in label", change: func(c *Candidate) { delete(c.Pod.Labels, optInLabel) }, want: NotOptedIn},
+		{name: "opt-in label not true", change: func(c *Candidate) { c.Pod.Labels[optInLabel] = "false" }, want: NotOptedIn},
+		{name: "no Pod selector", cfg: func(cfg *Config) { cfg.PodSelector = nil }, want: NotOptedIn},
 		{name: "namespace not selected", change: func(c *Candidate) { c.NamespaceLabels = map[string]string{"defrag": "off"} }, want: NamespaceNotSelected},
 		{name: "no namespace selector", cfg: func(cfg *Config) { cfg.NamespaceSelector = nil }, want: NamespaceNotSelected},
 

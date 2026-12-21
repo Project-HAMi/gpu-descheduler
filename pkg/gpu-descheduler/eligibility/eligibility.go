@@ -14,9 +14,6 @@ import (
 )
 
 const (
-	// OptInLabel marks a Pod that tolerates a restart for defragmentation.
-	OptInLabel = "hami.io/defrag-opt-in"
-
 	// HamiCoreMode mirrors HAMi's pkg/device/nvidia.
 	HamiCoreMode = "hami-core"
 
@@ -57,6 +54,8 @@ const (
 
 // Config holds the operator's limits.
 type Config struct {
+	// PodSelector selects the Pods that opted in to a restart. Nil selects none.
+	PodSelector labels.Selector
 	// NamespaceSelector selects the namespaces Pods may move in. Nil selects none.
 	NamespaceSelector labels.Selector
 	// MinPodAge is how long a Pod has to be Ready before it may move.
@@ -90,7 +89,7 @@ type Candidate struct {
 // Check returns None when the candidate may be moved to make room for blocked.
 func Check(cfg Config, c Candidate, blocked *corev1.Pod, now time.Time) Reason {
 	pod := c.Pod
-	if pod.Labels[OptInLabel] != "true" {
+	if cfg.PodSelector == nil || !cfg.PodSelector.Matches(labels.Set(pod.Labels)) {
 		return NotOptedIn
 	}
 	if cfg.NamespaceSelector == nil || !cfg.NamespaceSelector.Matches(labels.Set(c.NamespaceLabels)) {
