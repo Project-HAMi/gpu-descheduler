@@ -16,8 +16,8 @@ func int32Ptr(v int32) *int32 { return &v }
 
 func boolPtr(v bool) *bool { return &v }
 
-func owner(kind string) []metav1.OwnerReference {
-	return []metav1.OwnerReference{{Kind: kind, Name: "owner", Controller: boolPtr(true)}}
+func owner(apiVersion, kind string) []metav1.OwnerReference {
+	return []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: "owner", Controller: boolPtr(true)}}
 }
 
 // movable returns a candidate that passes every rule.
@@ -29,7 +29,7 @@ func movable() Candidate {
 				Name:            "worker-0",
 				Labels:          map[string]string{OptInLabel: "true", "app": "worker"},
 				Annotations:     map[string]string{},
-				OwnerReferences: owner("ReplicaSet"),
+				OwnerReferences: owner("apps/v1", "ReplicaSet"),
 			},
 			Spec: corev1.PodSpec{Priority: int32Ptr(100)},
 			Status: corev1.PodStatus{
@@ -76,14 +76,15 @@ func TestCheck(t *testing.T) {
 		{name: "namespace not selected", change: func(c *Candidate) { c.NamespaceLabels = map[string]string{"defrag": "off"} }, want: NamespaceNotSelected},
 		{name: "no namespace selector", cfg: func(cfg *Config) { cfg.NamespaceSelector = nil }, want: NamespaceNotSelected},
 
-		{name: "ReplicaSet owner", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("ReplicaSet") }, want: None},
-		{name: "StatefulSet owner", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("StatefulSet") }, want: None},
-		{name: "Job owner", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("Job") }, want: None},
+		{name: "ReplicaSet owner", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("apps/v1", "ReplicaSet") }, want: None},
+		{name: "StatefulSet owner", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("apps/v1", "StatefulSet") }, want: None},
+		{name: "Job owner", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("batch/v1", "Job") }, want: None},
+		{name: "Volcano Job owner", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("batch.volcano.sh/v1alpha1", "Job") }, want: UnsupportedOwner},
 		{name: "bare Pod", change: func(c *Candidate) { c.Pod.OwnerReferences = nil }, want: UnsupportedOwner},
-		{name: "DaemonSet owner", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("DaemonSet") }, want: UnsupportedOwner},
-		{name: "mirror Pod", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("Node") }, want: UnsupportedOwner},
+		{name: "DaemonSet owner", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("apps/v1", "DaemonSet") }, want: UnsupportedOwner},
+		{name: "mirror Pod", change: func(c *Candidate) { c.Pod.OwnerReferences = owner("v1", "Node") }, want: UnsupportedOwner},
 		{name: "owner is not the controller", change: func(c *Candidate) {
-			c.Pod.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "owner"}}
+			c.Pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "owner"}}
 		}, want: UnsupportedOwner},
 
 		{name: "Pending", change: func(c *Candidate) { c.Pod.Status.Phase = corev1.PodPending }, want: NotReady},

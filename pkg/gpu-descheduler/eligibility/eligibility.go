@@ -10,6 +10,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 const (
@@ -136,8 +137,10 @@ func supportedOwner(pod *corev1.Pod) bool {
 	if owner == nil {
 		return false
 	}
-	switch owner.Kind {
-	case "ReplicaSet", "StatefulSet", "Job":
+	switch schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind).GroupKind() {
+	case schema.GroupKind{Group: "apps", Kind: "ReplicaSet"},
+		schema.GroupKind{Group: "apps", Kind: "StatefulSet"},
+		schema.GroupKind{Group: "batch", Kind: "Job"}:
 		return true
 	}
 	return false
