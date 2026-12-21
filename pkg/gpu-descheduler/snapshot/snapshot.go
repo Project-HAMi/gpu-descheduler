@@ -110,7 +110,7 @@ func (s *Snapshot) addPod(pod *corev1.Pod) {
 		return
 	}
 	node, assigned := pod.Annotations[util.AssignedNodeAnnotations]
-	if !assigned {
+	if !assigned || refused(pod) {
 		if requests := gpuRequests(pod); requests != nil && pod.Spec.NodeName == "" && pod.DeletionTimestamp == nil {
 			s.Pending = append(s.Pending, PendingPod{Pod: pod, Requests: requests})
 		}
@@ -143,6 +143,22 @@ func (s *Snapshot) addPod(pod *corev1.Pod) {
 			gpu.UsedCores += d.Usedcores
 		}
 	}
+}
+
+// refused reports whether the last scheduling cycle found no node for the Pod.
+// An allocation from an earlier cycle whose bind failed then stays in the
+// annotations, but HAMi no longer counts it. A retry that passed Filter and is
+// not bound yet looks the same.
+func refused(pod *corev1.Pod) bool {
+	if pod.Spec.NodeName != "" {
+		return false
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled {
+			return c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable
+		}
+	}
+	return false
 }
 
 // gpuRequests returns nil when no container requests a GPU.

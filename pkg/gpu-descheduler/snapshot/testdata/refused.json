@@ -1,0 +1,33 @@
+{
+ "metadata": {
+  "name": "refused",
+  "namespace": "default",
+  "annotations": {
+   "hami.io/vgpu-node": "gpu-node-1",
+   "hami.io/vgpu-devices-allocated": "GPU-90ab9533-11b9-e690-e642-d38534e40897,NVIDIA,3000,0:;"
+  }
+ },
+ "spec": {
+  "containers": [
+   {
+    "name": "app",
+    "resources": {
+     "limits": {
+      "nvidia.com/gpu": "1",
+      "nvidia.com/gpumem": "3k"
+     }
+    }
+   }
+  ]
+ },
+ "status": {
+  "phase": "Pending",
+  "conditions": [
+   {
+    "type": "PodScheduled",
+    "status": "False",
+    "reason": "Unschedulable"
+   }
+  ]
+ }
+}
