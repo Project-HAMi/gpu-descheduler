@@ -26,6 +26,7 @@ var pinAnnotations = []string{
 	"nvidia.com/use-gpuuuid",
 	"nvidia.com/nouse-gpuuuid",
 	"nvidia.com/use-gputype",
+	"nvidia.com/nouse-gputype",
 	"nvidia.com/numa-bind",
 }
 

@@ -105,6 +105,7 @@ func TestCheck(t *testing.T) {
 		{name: "use-gpuuuid", change: func(c *Candidate) { c.Pod.Annotations["nvidia.com/use-gpuuuid"] = "GPU-0" }, want: Pinned},
 		{name: "nouse-gpuuuid", change: func(c *Candidate) { c.Pod.Annotations["nvidia.com/nouse-gpuuuid"] = "GPU-1" }, want: Pinned},
 		{name: "use-gputype", change: func(c *Candidate) { c.Pod.Annotations["nvidia.com/use-gputype"] = "L4" }, want: Pinned},
+		{name: "nouse-gputype", change: func(c *Candidate) { c.Pod.Annotations["nvidia.com/nouse-gputype"] = "L4" }, want: Pinned},
 		{name: "numa-bind", change: func(c *Candidate) { c.Pod.Annotations["nvidia.com/numa-bind"] = "true" }, want: Pinned},
 
 		{name: "priority below the blocked Pod", blocked: func(p *corev1.Pod) { p.Spec.Priority = int32Ptr(200) }, want: None},
