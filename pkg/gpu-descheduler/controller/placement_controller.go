@@ -87,14 +87,14 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	info, used := cache.GetReqIDConsumptionInfo(pl.Spec.ReqID)
+	info, used := cache.GetReqIDConsumptionInfo(pl.Namespace, pl.Spec.ReqID)
 	if pod == nil && used && info.Abandoned() {
-		cache.UnmarkReqIDConsumed(pl.Spec.ReqID)
+		cache.UnmarkReqIDConsumed(pl.Namespace, pl.Spec.ReqID)
 		used = false
 	}
 	switch {
 	case !used:
-	case info.PlacementNS != pl.Namespace || info.PlacementName != pl.Name:
+	case info.PlacementName != pl.Name:
 		return r.fail(ctx, &pl, fmt.Sprintf("Duplicate ReqID detected: %s is already used by placement %s/%s", pl.Spec.ReqID, info.PlacementNS, info.PlacementName))
 	case info.PlacementUID != "" && info.PlacementUID != pl.UID:
 		return r.fail(ctx, &pl, fmt.Sprintf("ReqID %s was already used by a deleted placement with this name", pl.Spec.ReqID))
@@ -372,7 +372,7 @@ func (r *PlacementReconciler) ReadyCheck(elected <-chan struct{}) healthz.Checke
 			for i := range all.Items {
 				pl := &all.Items[i]
 				_, offered := r.Cache.Get(pl.Namespace, pl.Name)
-				if (pl.Status.Phase == "Pending" || pl.Status.Phase == "EvictingOldPod") && !offered && !cache.IsReqIDConsumed(pl.Spec.ReqID) {
+				if (pl.Status.Phase == "Pending" || pl.Status.Phase == "EvictingOldPod") && !offered && !cache.IsReqIDConsumed(pl.Namespace, pl.Spec.ReqID) {
 					return fmt.Errorf("placement %s/%s is not offered yet", pl.Namespace, pl.Name)
 				}
 			}
@@ -382,21 +382,21 @@ func (r *PlacementReconciler) ReadyCheck(elected <-chan struct{}) healthz.Checke
 	}
 }
 
-// otherWithReqID returns an older placement that uses the same ReqID, unless it
+// otherWithReqID returns an older placement of the namespace with the same ReqID, unless it
 // failed before a Pod used it. A failed placement gives way to a newer one too.
 func (r *PlacementReconciler) otherWithReqID(ctx context.Context, pl *placementv1.HamiPodPlacement) (*placementv1.HamiPodPlacement, error) {
 	var all placementv1.HamiPodPlacementList
-	if err := r.List(ctx, &all); err != nil {
+	if err := r.List(ctx, &all, client.InNamespace(pl.Namespace)); err != nil {
 		return nil, err
 	}
 	for i := range all.Items {
 		other := &all.Items[i]
-		if other.Spec.ReqID != pl.Spec.ReqID || (other.Namespace == pl.Namespace && other.Name == pl.Name) ||
+		if other.Spec.ReqID != pl.Spec.ReqID || other.Name == pl.Name ||
 			(other.Status.Phase == "Failed" && other.Status.ConsumedAt == nil) {
 			continue
 		}
 		if pl.Status.Phase == "Failed" || other.CreationTimestamp.Before(&pl.CreationTimestamp) || (other.CreationTimestamp.Equal(&pl.CreationTimestamp) &&
-			other.Namespace+"/"+other.Name < pl.Namespace+"/"+pl.Name) {
+			other.Name < pl.Name) {
 			return other, nil
 		}
 	}

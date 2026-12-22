@@ -209,7 +209,8 @@ func isTerminalOrMatchedPhase(phase string) bool {
 	}
 }
 
-// consumedReqIDs records all consumed ReqIDs (globally unique, cross-namespace)
+// consumedReqIDs records all consumed ReqIDs by <namespace>/<reqID>, so that no
+// tenant can use up the ReqID of another one.
 // Used to implement strong consistency idempotency based on ReqID
 var (
 	consumedReqMu  sync.RWMutex
@@ -259,20 +260,20 @@ func (i ConsumedReqInfo) Abandoned() bool {
 }
 
 // IsReqIDConsumed checks if the ReqID has been consumed
-func IsReqIDConsumed(reqID string) bool {
+func IsReqIDConsumed(namespace, reqID string) bool {
 	consumedReqMu.RLock()
 	defer consumedReqMu.RUnlock()
 
-	_, exists := consumedReqIDs[reqID]
+	_, exists := consumedReqIDs[cacheKey(namespace, reqID)]
 	return exists
 }
 
 // GetReqIDConsumptionInfo gets ReqID consumption details
-func GetReqIDConsumptionInfo(reqID string) (ConsumedReqInfo, bool) {
+func GetReqIDConsumptionInfo(namespace, reqID string) (ConsumedReqInfo, bool) {
 	consumedReqMu.RLock()
 	defer consumedReqMu.RUnlock()
 
-	if info, exists := consumedReqIDs[reqID]; exists {
+	if info, exists := consumedReqIDs[cacheKey(namespace, reqID)]; exists {
 		return info, true
 	}
 	return ConsumedReqInfo{}, false
@@ -284,8 +285,8 @@ func MarkReqIDConsumed(reqID, placementNS, placementName, podNS, podName, phase 
 	consumedReqMu.Lock()
 	defer consumedReqMu.Unlock()
 
-	now := time.Now()
-	if existing, exists := consumedReqIDs[reqID]; exists {
+	now, key := time.Now(), cacheKey(placementNS, reqID)
+	if existing, exists := consumedReqIDs[key]; exists {
 		klog.V(3).InfoS("Updating consumed ReqID info",
 			"reqID", reqID,
 			"oldPhase", existing.Phase,
@@ -293,9 +294,9 @@ func MarkReqIDConsumed(reqID, placementNS, placementName, podNS, podName, phase 
 		existing.Phase = phase
 		existing.PodNamespace = podNS
 		existing.PodName = podName
-		consumedReqIDs[reqID] = existing
+		consumedReqIDs[key] = existing
 	} else {
-		consumedReqIDs[reqID] = ConsumedReqInfo{
+		consumedReqIDs[key] = ConsumedReqInfo{
 			ReqID:         reqID,
 			PlacementNS:   placementNS,
 			PlacementName: placementName,
@@ -313,12 +314,13 @@ func MarkReqIDConsumed(reqID, placementNS, placementName, podNS, podName, phase 
 }
 
 // UnmarkReqIDConsumed unmarks (only used when failed and retry is needed)
-func UnmarkReqIDConsumed(reqID string) {
+func UnmarkReqIDConsumed(namespace, reqID string) {
 	consumedReqMu.Lock()
 	defer consumedReqMu.Unlock()
 
-	if _, exists := consumedReqIDs[reqID]; exists {
-		delete(consumedReqIDs, reqID)
+	key := cacheKey(namespace, reqID)
+	if _, exists := consumedReqIDs[key]; exists {
+		delete(consumedReqIDs, key)
 		klog.V(3).InfoS("Unmarked ReqID as consumed (allowed retry)",
 			"reqID", reqID)
 	}
@@ -333,9 +335,9 @@ func CleanExpiredConsumedReqIDs() int {
 	now := time.Now()
 	expiredKeys := make([]string, 0)
 
-	for reqID, info := range consumedReqIDs {
+	for key, info := range consumedReqIDs {
 		if now.Sub(info.ConsumedAt) > ConsumedReqIDTTL {
-			expiredKeys = append(expiredKeys, reqID)
+			expiredKeys = append(expiredKeys, key)
 		}
 	}
 
@@ -346,16 +348,16 @@ func CleanExpiredConsumedReqIDs() int {
 		return 0
 	}
 
-	for _, reqID := range expiredKeys {
-		info := consumedReqIDs[reqID]
+	for _, key := range expiredKeys {
+		info := consumedReqIDs[key]
 		klog.V(2).InfoS("🗑️ [CLEANUP] Removing expired ReqID record",
-			"reqID", reqID,
+			"reqID", info.ReqID,
 			"placement", info.PlacementNS+"/"+info.PlacementName,
 			"pod", info.PodNamespace+"/"+info.PodName,
 			"consumedAt", info.ConsumedAt.Format(time.RFC3339),
 			"age", now.Sub(info.ConsumedAt).Round(time.Second),
 			"phase", info.Phase)
-		delete(consumedReqIDs, reqID)
+		delete(consumedReqIDs, key)
 	}
 
 	cleanedCount := len(expiredKeys)
@@ -434,7 +436,7 @@ func GetGlobalCache() *PlacementCache {
 // used, without consuming it.
 func PeekPlacementForPod(pod *corev1.Pod) (*placementv1.HamiPodPlacement, bool) {
 	for _, pl := range GetGlobalCache().FindMatchingPlacements(pod.Namespace, pod.Labels) {
-		if info, consumed := GetReqIDConsumptionInfo(pl.Spec.ReqID); !consumed || info.Abandoned() {
+		if info, consumed := GetReqIDConsumptionInfo(pl.Namespace, pl.Spec.ReqID); !consumed || info.Abandoned() {
 			return pl, true
 		}
 	}
@@ -451,7 +453,7 @@ func FindPlacementForPod(pod *corev1.Pod) (*placementv1.HamiPodPlacement, bool) 
 	klog.InfoS("[PLACEMENT_CONSUMED] Found and consuming placement (single-use guarantee)",
 		"placement", pl.Namespace+"/"+pl.Name, "pod", pod.Namespace+"/"+pod.Name,
 		"reqID", pl.Spec.ReqID, "nodeName", pl.Spec.NodeName, "gpuDevices", pl.Spec.GPUDevices)
-	UnmarkReqIDConsumed(pl.Spec.ReqID)
+	UnmarkReqIDConsumed(pl.Namespace, pl.Spec.ReqID)
 	MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, "Observing")
 	setConsumedPlacement(pl)
 	return pl, true
@@ -475,8 +477,9 @@ func JustPlaced(pod *corev1.Pod) bool {
 func setConsumedPlacement(pl *placementv1.HamiPodPlacement) {
 	consumedReqMu.Lock()
 	defer consumedReqMu.Unlock()
-	if info, ok := consumedReqIDs[pl.Spec.ReqID]; ok {
+	key := cacheKey(pl.Namespace, pl.Spec.ReqID)
+	if info, ok := consumedReqIDs[key]; ok {
 		info.Generation, info.PlacementUID = pl.Generation, pl.UID
-		consumedReqIDs[pl.Spec.ReqID] = info
+		consumedReqIDs[key] = info
 	}
 }

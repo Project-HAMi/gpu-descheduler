@@ -107,13 +107,13 @@ metadata:
   name: pin-gpu0
   namespace: default
 spec:
-  reqID: "pin-gpu0-001"          # 至少 5 个字符，只用一次
+  reqID: "pin-gpu0-001"          # 至少 5 个字符，每个命名空间内只用一次
   podSelector:
     matchLabels:
       app: my-job
   nodeName: gpu-node-1
   gpuDevices:
-    - gpu-0                      # 或 gpu-0/70
+    - gpu-0
   evictPod: my-job-6cd5964877-zdb5z   # 可选，同一命名空间里的 Pod
   ttlSeconds: 600                # 可选，不设置则没有时限
 ```
@@ -135,6 +135,12 @@ Pod 保留自己的终止宽限期。比 placement 更新的 Pod 不会被驱逐
 被驱逐的 Job Pod 会计入 Job 的 `backoffLimit`，除非 Job 的 `podFailurePolicy` 忽略 `DisruptionTarget` 条件。
 
 释放出来的容量不会预留。新 Pod 调度之前，别的 Pod 可能先占用。见 [#10](https://github.com/Project-HAMi/gpu-descheduler/issues/10)。HAMi 调度器中的容量预留计划在 [Project-HAMi/HAMi#3541](https://github.com/Project-HAMi/HAMi/issues/3541) 中实现。
+
+### 权限
+
+能创建 `HamiPodPlacement` 的人可以让该命名空间里的任意 Pod 被驱逐，即使没有 `pods/eviction` 权限。
+
+webhook 不检查调用者。能访问 8443 端口的客户端，只要知道 Pod 的标签，就可以用掉对应的 placement。如果你的 CNI 能识别 API server，请用 NetworkPolicy 限制这个端口。
 
 ### 过期
 
@@ -173,12 +179,12 @@ curl -s localhost:8083/api/v1/defrag/plans
 
 ## 调试
 
-descheduler 在 8083 端口提供状态：
+descheduler 在 8083 端口提供状态。它不要求凭证，所以只能通过 `kubectl port-forward` 访问：
 
 ```bash
 kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/cluster-info   # 节点和 GPU
-curl -s localhost:8083/api/v1/placements     # placement
+curl -s localhost:8083/api/v1/placements     # 等待 Pod 的 placement
 ```
 
 其他端口：webhook 8443，metrics 8080，健康检查 8081。

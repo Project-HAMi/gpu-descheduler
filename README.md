@@ -107,13 +107,13 @@ metadata:
   name: pin-gpu0
   namespace: default
 spec:
-  reqID: "pin-gpu0-001"          # at least 5 characters, used once
+  reqID: "pin-gpu0-001"          # at least 5 characters, used once per namespace
   podSelector:
     matchLabels:
       app: my-job
   nodeName: gpu-node-1
   gpuDevices:
-    - gpu-0                      # or gpu-0/70
+    - gpu-0
   evictPod: my-job-6cd5964877-zdb5z   # optional, Pod in the same namespace
   ttlSeconds: 600                # optional, no limit without it
 ```
@@ -135,6 +135,12 @@ If the eviction is refused, for example by a PodDisruptionBudget, the placement 
 An evicted Job Pod counts against the Job's `backoffLimit`, unless the Job's `podFailurePolicy` ignores the `DisruptionTarget` condition.
 
 The freed capacity is not reserved. Another Pod can take it before the replacement is scheduled. See [#10](https://github.com/Project-HAMi/gpu-descheduler/issues/10). A reservation in the HAMi scheduler is planned in [Project-HAMi/HAMi#3541](https://github.com/Project-HAMi/HAMi/issues/3541).
+
+### Permissions
+
+Who may create a `HamiPodPlacement` can have any Pod in that namespace evicted, also without a right on `pods/eviction`.
+
+The webhook does not check who calls it. A client that reaches port 8443 can use up a placement if it knows the labels of its Pod. Where your CNI can tell the API server apart, limit the port with a NetworkPolicy.
 
 ### Expiry
 
@@ -173,12 +179,12 @@ A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the bl
 
 ## Debugging
 
-The descheduler serves its state on port 8083:
+The descheduler serves its state on port 8083, for `kubectl port-forward` only, because it asks for no credentials:
 
 ```bash
 kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/cluster-info   # nodes and GPUs
-curl -s localhost:8083/api/v1/placements     # placements
+curl -s localhost:8083/api/v1/placements     # placements that wait for a Pod
 ```
 
 Other ports: webhook 8443, metrics 8080, health probes 8081.

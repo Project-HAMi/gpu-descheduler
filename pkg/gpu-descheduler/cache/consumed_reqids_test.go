@@ -23,9 +23,9 @@ func withTimeout(t *testing.T, name string, f func()) {
 
 func TestCleanupOfExpiredReqIDsReturns(t *testing.T) {
 	consumedReqMu.Lock()
-	consumedReqIDs["expired-req"] = ConsumedReqInfo{ReqID: "expired-req", ConsumedAt: time.Now().Add(-2 * ConsumedReqIDTTL)}
+	consumedReqIDs["default/expired-req"] = ConsumedReqInfo{ReqID: "expired-req", PlacementNS: "default", ConsumedAt: time.Now().Add(-2 * ConsumedReqIDTTL)}
 	consumedReqMu.Unlock()
-	t.Cleanup(func() { UnmarkReqIDConsumed("expired-req") })
+	t.Cleanup(func() { UnmarkReqIDConsumed("default", "expired-req") })
 
 	withTimeout(t, "CleanExpiredConsumedReqIDs", func() {
 		if n := CleanExpiredConsumedReqIDs(); n != 1 {
@@ -33,7 +33,7 @@ func TestCleanupOfExpiredReqIDsReturns(t *testing.T) {
 		}
 	})
 	withTimeout(t, "IsReqIDConsumed after cleanup", func() {
-		if IsReqIDConsumed("expired-req") {
+		if IsReqIDConsumed("default", "expired-req") {
 			t.Error("expired ReqID still present")
 		}
 	})
@@ -43,7 +43,7 @@ func TestCleanupOfExpiredReqIDsReturns(t *testing.T) {
 func TestAbandonedPlacementIsOfferedAgain(t *testing.T) {
 	pl := &placementv1.HamiPodPlacement{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"}, Spec: placementv1.HamiPodPlacementSpec{ReqID: "abandoned"}}
 	GetGlobalCache().AddOrUpdate(pl)
-	t.Cleanup(func() { GetGlobalCache().Clear(); UnmarkReqIDConsumed("abandoned") })
+	t.Cleanup(func() { GetGlobalCache().Clear(); UnmarkReqIDConsumed("default", "abandoned") })
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}
 	for range 2 {
 		if _, ok := FindPlacementForPod(pod); !ok {
@@ -52,9 +52,9 @@ func TestAbandonedPlacementIsOfferedAgain(t *testing.T) {
 		if _, ok := FindPlacementForPod(pod); ok {
 			t.Fatal("offered while the Pod may still appear")
 		}
-		info := consumedReqIDs["abandoned"]
+		info := consumedReqIDs["default/abandoned"]
 		info.ConsumedAt = time.Now().Add(-2 * admissionGrace)
-		consumedReqIDs["abandoned"] = info
+		consumedReqIDs["default/abandoned"] = info
 	}
 	MarkReqIDConsumed("abandoned", "default", "p", "default", "pod", "Matched")
 	if _, ok := FindPlacementForPod(pod); ok {

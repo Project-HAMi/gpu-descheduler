@@ -27,7 +27,7 @@ func offer(t *testing.T, names ...string) {
 		cache.InitGlobalCache().AddOrUpdate(pl)
 		t.Cleanup(func() {
 			cache.GetGlobalCache().Delete("default", name)
-			cache.UnmarkReqIDConsumed("req-" + name)
+			cache.UnmarkReqIDConsumed("default", "req-"+name)
 		})
 	}
 }
@@ -60,7 +60,7 @@ func TestSecondCallForAPodTakesNoOtherPlacement(t *testing.T) {
 		added["nvidia.com/use-gpuuuid"] != "GPU-7e6e20c7-9ebf-887b-9448-07d4a17068a8" {
 		t.Fatalf("annotations %v", added)
 	}
-	if again, resp := admit(t.Context(), t, added); again != nil || !resp.Allowed || cache.IsReqIDConsumed("req-b") {
+	if again, resp := admit(t.Context(), t, added); again != nil || !resp.Allowed || cache.IsReqIDConsumed("default", "req-b") {
 		t.Fatalf("the second call placed the Pod again: %v", again)
 	}
 	if next, _ := admit(t.Context(), t, nil); next[cache.PlacementRefAnnotation] != "b/uid-b" {
@@ -94,7 +94,7 @@ func TestRequestThatTimedOutKeepsThePlacement(t *testing.T) {
 	offer(t, "a")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, resp := admit(ctx, t, nil); resp.Allowed || cache.IsReqIDConsumed("req-a") {
+	if _, resp := admit(ctx, t, nil); resp.Allowed || cache.IsReqIDConsumed("default", "req-a") {
 		t.Fatalf("response %+v", resp)
 	}
 }
