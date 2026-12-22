@@ -142,8 +142,8 @@ The freed capacity is not reserved. Another Pod can take it before the replaceme
 | `EvictingOldPod` | Evicting the Pod in `evictPod` |
 | `Pending` | Target checked, waiting for a matching Pod |
 | `Matched` | A matching Pod was created with this placement |
-| `Completed` | The matching Pod is running |
-| `Failed` | Something went wrong. See `message`. |
+| `Completed` | The matching Pod is running on the target GPU. For GPUs other than NVIDIA only the node is checked |
+| `Failed` | Something went wrong, for example the Pod got another GPU. See `message`. |
 
 ## Auto-defrag (dry run)
 

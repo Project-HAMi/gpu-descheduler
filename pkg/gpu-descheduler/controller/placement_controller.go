@@ -23,6 +23,7 @@ import (
 	"gpu-descheduler/pkg/gpu-descheduler/defrag"
 	"gpu-descheduler/pkg/gpu-descheduler/planner"
 	"gpu-descheduler/pkg/gpu-descheduler/snapshot"
+	"gpu-descheduler/pkg/gpu-descheduler/uuidkey"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
@@ -34,7 +35,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-const defaultSyncInterval = 1 * time.Minute
+const (
+	defaultSyncInterval = 1 * time.Minute
+	// placementAnnotation holds the target GPUs and the node.
+	placementAnnotation = "hami.placement.com/placement"
+)
 
 // PlacementReconciler is responsible for watching HamiPodPlacement CRD and maintaining cache and status
 type PlacementReconciler struct {
@@ -101,6 +106,9 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if consumedInStatus(&pl) {
 		cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pl.Namespace, pl.Status.MatchedPodName, pl.Status.Phase)
 		r.Cache.Delete(pl.Namespace, pl.Name)
+		if pl.Status.Phase == "Matched" {
+			return r.fail(ctx, &pl, fmt.Sprintf("Pod %s is gone and was not seen running on the target GPU", pl.Status.MatchedPodName))
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -212,17 +220,23 @@ func (r *PlacementReconciler) placedPod(ctx context.Context, pl *placementv1.Ham
 		return nil, err
 	}
 	for i := range pods.Items {
-		if pods.Items[i].Annotations[cache.PlacementRefAnnotation] == cache.PlacementRef(pl) {
-			return &pods.Items[i], nil
+		pod := &pods.Items[i]
+		ref, tracked := pod.Annotations[cache.PlacementRefAnnotation]
+		_, placed := pod.Annotations[placementAnnotation]
+		// 0.0.3 wrote no reference, only the name into the status.
+		if ref == cache.PlacementRef(pl) || (!tracked && placed && pl.Status.Phase == "Matched" && pl.Status.MatchedPodName == pod.Name) {
+			return pod, nil
 		}
 	}
 	return nil, nil
 }
 
-// track follows the Pod until it runs.
+// track follows the Pod until it runs on the target GPUs.
 func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPodPlacement, pod *corev1.Pod) error {
 	phase, message := "Matched", fmt.Sprintf("Pod %s was created with this placement", pod.Name)
-	if running(pod) {
+	if problem := misplaced(pl, pod); problem != "" {
+		phase, message = "Failed", fmt.Sprintf("Pod %s %s", pod.Name, problem)
+	} else if running(pod) {
 		phase, message = "Completed", fmt.Sprintf("Pod %s is running on node %s", pod.Name, pod.Spec.NodeName)
 	}
 	if pl.Status.Phase != phase || pl.Status.MatchedPodName != pod.Name {
@@ -238,6 +252,34 @@ func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPod
 	cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, phase)
 	r.Cache.Delete(pl.Namespace, pl.Name)
 	return nil
+}
+
+// misplaced says why the Pod does not complete the placement. It is empty while
+// the Pod still can.
+func misplaced(pl *placementv1.HamiPodPlacement, pod *corev1.Pod) string {
+	switch {
+	case pod.Status.Phase == corev1.PodFailed:
+		return "failed before it was seen running"
+	case pod.Spec.NodeName == "":
+		return ""
+	case pod.Spec.NodeName != pl.Spec.NodeName:
+		return fmt.Sprintf("was scheduled on node %s instead of %s", pod.Spec.NodeName, pl.Spec.NodeName)
+	}
+	gpus, err := snapshot.GPUs(pod)
+	if err != nil {
+		return fmt.Sprintf("has an invalid GPU allocation: %v", err)
+	}
+	if _, nvidia := pod.Annotations[uuidkey.Build("NVIDIA", "")]; nvidia && len(gpus) == 0 {
+		return "has no GPU from HAMi"
+	}
+	// Other vendors keep their allocations elsewhere, there only the node is checked.
+	target := pod.Annotations[placementAnnotation]
+	for _, gpu := range gpus {
+		if !slices.Contains(strings.Split(target, ","), gpu) {
+			return fmt.Sprintf("got %s, the target is %s", gpu, target)
+		}
+	}
+	return ""
 }
 
 func running(pod *corev1.Pod) bool {

@@ -5,6 +5,7 @@ package snapshot
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/device/common"
@@ -197,6 +198,20 @@ func (s *Snapshot) addPod(pod *corev1.Pod) {
 			gpu.UsedCores += d.Usedcores
 		}
 	}
+}
+
+// GPUs returns the UUIDs of the NVIDIA GPUs that HAMi allocated to the Pod.
+func GPUs(pod *corev1.Pod) ([]string, error) {
+	allocated, err := device.DecodePodDevices(map[string]string{nvidiaDevice: allocatedAnnotation}, pod.Annotations)
+	var uuids []string
+	for _, container := range allocated[nvidiaDevice] {
+		for _, d := range container {
+			// Before v2.11 HAMi adds the MIG instance: GPU-a[1-0].
+			uuid, _, _ := strings.Cut(d.UUID, "[")
+			uuids = append(uuids, uuid)
+		}
+	}
+	return uuids, err
 }
 
 // refused reports whether the last scheduling cycle found no node for the Pod.

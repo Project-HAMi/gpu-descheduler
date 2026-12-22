@@ -43,7 +43,7 @@ func reconcileTwice(t *testing.T, pl *placementv1.HamiPodPlacement) (client.Clie
 func TestConsumedPlacementIsNotOfferedAgainWithoutRecord(t *testing.T) {
 	consumedAt := metav1.Now()
 	for _, status := range []placementv1.HamiPodPlacementStatus{
-		{Phase: "Matched", MatchedPodName: "rearm-1"},
+		{Phase: "PartiallyCompleted", MatchedPodName: "rearm-1"},
 		{Phase: "Pending", ConsumedAt: &consumedAt},
 	} {
 		t.Run(status.Phase, func(t *testing.T) {
