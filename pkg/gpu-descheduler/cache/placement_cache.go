@@ -17,6 +17,7 @@ limitations under the License.
 package cache
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -229,6 +230,10 @@ const admissionGrace = time.Minute
 // PlacementRefAnnotation names the placement a Pod was created with, as <name>/<uid>.
 const PlacementRefAnnotation = "hami.placement.com/placement-ref"
 
+// OriginalPinAnnotation keeps the GPUs the user pinned the Pod to, which the
+// webhook replaces with the target.
+const OriginalPinAnnotation = "hami.placement.com/original-pin"
+
 // SchedulerName is the scheduler a Pod has to use to get a placement.
 const SchedulerName = "hami-scheduler"
 
@@ -435,23 +440,23 @@ func GetGlobalCache() *PlacementCache {
 
 // ==================== Convenience Functions for Webhook ====================
 
-// PeekPlacementForPod returns the oldest matching placement that no other Pod
-// used, without consuming it.
-func PeekPlacementForPod(pod *corev1.Pod) (*placementv1.HamiPodPlacement, bool) {
-	for _, pl := range GetGlobalCache().FindMatchingPlacements(pod.Namespace, pod.Labels) {
-		if info, consumed := GetReqIDConsumptionInfo(pl.Namespace, pl.Spec.ReqID); !consumed || info.Abandoned() {
-			return pl, true
-		}
-	}
-	return nil, false
+// PlacementsForPod returns the matching placements that no other Pod used, oldest first.
+func PlacementsForPod(pod *corev1.Pod) []*placementv1.HamiPodPlacement {
+	return slices.DeleteFunc(GetGlobalCache().FindMatchingPlacements(pod.Namespace, pod.Labels), used)
 }
 
-// FindPlacementForPod consumes the placement PeekPlacementForPod returns. The
-// controller drops it from the cache once the Pod appears.
-func FindPlacementForPod(pod *corev1.Pod) (*placementv1.HamiPodPlacement, bool) {
-	pl, found := PeekPlacementForPod(pod)
-	if !found {
-		return nil, false
+func used(pl *placementv1.HamiPodPlacement) bool {
+	info, consumed := GetReqIDConsumptionInfo(pl.Namespace, pl.Spec.ReqID)
+	return consumed && !info.Abandoned()
+}
+
+// Consume gives the placement to the Pod. It returns false when the placement
+// was used, edited or deleted since PlacementsForPod. The controller drops it
+// from the cache once the Pod appears.
+func Consume(pl *placementv1.HamiPodPlacement, pod *corev1.Pod) bool {
+	now, ok := GetGlobalCache().Get(pl.Namespace, pl.Name)
+	if !ok || now.UID != pl.UID || now.Generation != pl.Generation || used(now) {
+		return false
 	}
 	klog.InfoS("[PLACEMENT_CONSUMED] Found and consuming placement (single-use guarantee)",
 		"placement", pl.Namespace+"/"+pl.Name, "pod", pod.Namespace+"/"+pod.Name,
@@ -459,7 +464,7 @@ func FindPlacementForPod(pod *corev1.Pod) (*placementv1.HamiPodPlacement, bool) 
 	UnmarkReqIDConsumed(pl.Namespace, pl.Spec.ReqID)
 	MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, "Observing")
 	setConsumedPlacement(pl)
-	return pl, true
+	return true
 }
 
 // JustPlaced reports whether the Pod got its placement in this same request. The

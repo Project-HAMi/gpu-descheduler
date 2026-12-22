@@ -161,6 +161,15 @@ func TestExample(t *testing.T) {
 	}
 }
 
+// Its placement expired and the controller took the pin off.
+func TestUnpinnedPodIsPlannedFor(t *testing.T) {
+	c := example()
+	c.Pending[0].Annotations[placementAnnotation] = "n/gpu-1,n"
+	if got := plans(Config{}, c, anyPod); len(got) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 // Every change to the example takes its plan away.
 func TestNoPlan(t *testing.T) {
 	taint := func(effect corev1.TaintEffect) func(cluster) {
@@ -188,13 +197,15 @@ func TestNoPlan(t *testing.T) {
 	}
 	everyPod := &metav1.LabelSelector{}
 	for name, change := range map[string]func(cluster){
-		"pending too short":       blocked(func(p *corev1.Pod) { p.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now) }),
-		"no transition time":      blocked(func(p *corev1.Pod) { p.Status.Conditions[0].LastTransitionTime = metav1.Time{} }),
-		"not Unschedulable":       blocked(func(p *corev1.Pod) { p.Status.Conditions[0].Reason = corev1.PodReasonSchedulerError }),
-		"no condition":            blocked(func(p *corev1.Pod) { p.Status.Conditions = nil }),
-		"other scheduler":         blocked(func(p *corev1.Pod) { p.Spec.SchedulerName = "default-scheduler" }),
-		"nominated":               blocked(func(p *corev1.Pod) { p.Status.NominatedNodeName = "other" }),
-		"own placement":           blocked(func(p *corev1.Pod) { p.Annotations[placementAnnotation] = "n/gpu-2,n" }),
+		"pending too short":  blocked(func(p *corev1.Pod) { p.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now) }),
+		"no transition time": blocked(func(p *corev1.Pod) { p.Status.Conditions[0].LastTransitionTime = metav1.Time{} }),
+		"not Unschedulable":  blocked(func(p *corev1.Pod) { p.Status.Conditions[0].Reason = corev1.PodReasonSchedulerError }),
+		"no condition":       blocked(func(p *corev1.Pod) { p.Status.Conditions = nil }),
+		"other scheduler":    blocked(func(p *corev1.Pod) { p.Spec.SchedulerName = "default-scheduler" }),
+		"nominated":          blocked(func(p *corev1.Pod) { p.Status.NominatedNodeName = "other" }),
+		"own placement": blocked(func(p *corev1.Pod) {
+			p.Annotations[useUUIDAnnotation], p.Annotations[placementAnnotation] = "n/gpu-2", "n/gpu-2,n"
+		}),
 		"blocked Pod in quota":    func(c cluster) { c.Pending[0].Namespace = "limited"; c.Quotas["limited"] = true },
 		"moved Pods in quota":     func(c cluster) { c.Pending[0].Namespace = "free"; c.Quotas["default"] = true },
 		"other node nominated":    func(c cluster) { c.Nominated["n"] = true },

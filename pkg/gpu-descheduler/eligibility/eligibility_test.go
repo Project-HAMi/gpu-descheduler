@@ -120,6 +120,11 @@ func TestCheck(t *testing.T) {
 			c.Pod.Annotations["nvidia.com/use-gpuuuid"] = "GPU-0"
 			c.Pod.Annotations["hami.placement.com/placement"] = "GPU-0,node-1"
 		}, want: None},
+		{name: "own pin that a placement replaced", change: func(c *Candidate) {
+			c.Pod.Annotations["nvidia.com/use-gpuuuid"] = "GPU-0"
+			c.Pod.Annotations["hami.placement.com/placement"] = "GPU-0,node-1"
+			c.Pod.Annotations["hami.placement.com/original-pin"] = "GPU-1"
+		}, want: Pinned},
 		{name: "own pin after an earlier placement", change: func(c *Candidate) {
 			c.Pod.Annotations["hami.placement.com/placement"] = "GPU-0,node-1"
 			c.Pod.Annotations["nvidia.com/use-gputype"] = "L4"

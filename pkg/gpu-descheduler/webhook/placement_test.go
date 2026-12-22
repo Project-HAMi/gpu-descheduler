@@ -3,6 +3,8 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"strings"
 	"sync"
 	"testing"
 
@@ -32,7 +34,8 @@ func offer(t *testing.T, names ...string) {
 	}
 }
 
-// admit sends the Pod through the webhook and returns the annotations it adds.
+// admit sends the Pod through the webhook and returns its annotations then,
+// nil when the webhook leaves it alone.
 func admit(ctx context.Context, t *testing.T, annotations map[string]string) (map[string]string, admission.Response) {
 	raw, err := json.Marshal(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Annotations: annotations}, Spec: corev1.PodSpec{SchedulerName: "hami-scheduler"}})
 	if err != nil {
@@ -43,12 +46,25 @@ func admit(ctx context.Context, t *testing.T, annotations map[string]string) (ma
 	if resp.Patch == nil {
 		return nil, resp
 	}
-	var patch []struct{ Value map[string]string }
-	if err := json.Unmarshal(resp.Patch, &patch); err != nil || len(patch) != 1 {
-		t.Errorf("patch %s: %v", resp.Patch, err)
-		return nil, resp
+	var patch []struct {
+		Path  string
+		Value any
 	}
-	return patch[0].Value, resp
+	if err := json.Unmarshal(resp.Patch, &patch); err != nil {
+		t.Errorf("patch %s: %v", resp.Patch, err)
+	}
+	got := maps.Clone(annotations)
+	for _, op := range patch {
+		if value, ok := op.Value.(string); ok {
+			got[strings.ReplaceAll(strings.TrimPrefix(op.Path, "/metadata/annotations/"), "~1", "/")] = value
+			continue
+		}
+		got = map[string]string{} // it replaces all annotations
+		for key, value := range op.Value.(map[string]any) {
+			got[key] = value.(string)
+		}
+	}
+	return got, resp
 }
 
 // The API server calls the webhook again when a later webhook changes the Pod.
@@ -96,5 +112,50 @@ func TestRequestThatTimedOutKeepsThePlacement(t *testing.T) {
 	cancel()
 	if _, resp := admit(ctx, t, nil); resp.Allowed || cache.IsReqIDConsumed("default", "req-a") {
 		t.Fatalf("response %+v", resp)
+	}
+}
+
+func TestPinOfTheUserIsKept(t *testing.T) {
+	const target = "GPU-7e6e20c7-9ebf-887b-9448-07d4a17068a8"
+	for _, own := range []map[string]string{{"a": "b"}, {"nvidia.com/use-gpuuuid": "GPU-7"}} {
+		offer(t, "a")
+		got, _ := admit(t.Context(), t, own)
+		pin, kept := got[cache.OriginalPinAnnotation]
+		if got["nvidia.com/use-gpuuuid"] != target || pin != own["nvidia.com/use-gpuuuid"] || kept != (own["a"] == "") || got["a"] != own["a"] {
+			t.Errorf("%v became %v", own, got)
+		}
+		cache.UnmarkReqIDConsumed("default", "req-a")
+	}
+}
+
+// A placement whose GPU is gone must not keep the next one from its Pod.
+func TestNextPlacementIsUsed(t *testing.T) {
+	offer(t, "a", "b")
+	gone, _ := cache.GetGlobalCache().Get("default", "a")
+	gone.Spec.GPUDevices = []string{"gpu-7"}
+	cache.GetGlobalCache().AddOrUpdate(gone)
+	got, resp := admit(t.Context(), t, nil)
+	if got[cache.PlacementRefAnnotation] != "b/uid-b" || len(resp.Warnings) != 1 || cache.IsReqIDConsumed("default", "req-a") {
+		t.Fatalf("annotations %v, warnings %v", got, resp.Warnings)
+	}
+}
+
+func TestPodOfAnotherSchedulerIsLeftAlone(t *testing.T) {
+	offer(t, "a")
+	raw := []byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"namespace":"default"},"spec":{"schedulerName":"other"}}`)
+	m := PodMutator{Decoder: admission.NewDecoder(scheme.Scheme), ClusterState: clusterstate.NewFakeClusterState()}
+	resp := m.Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw}}})
+	if !resp.Allowed || resp.Patch != nil || cache.IsReqIDConsumed("default", "req-a") {
+		t.Fatalf("response %+v", resp)
+	}
+}
+
+// A Pod without a pin could land on any GPU and leave the placement used up.
+func TestDeviceThatHAMiCannotPin(t *testing.T) {
+	m := PodMutator{ClusterState: clusterstate.NewFakeClusterState()}
+	gpu, _ := m.ClusterState.GetDeviceInfoByIndexOnNode("k8s-gpu-3080x2", 0)
+	gpu.Type, gpu.DeviceVendor = "GCU", "unknown"
+	if _, _, err := m.resolveGPUDeviceUUIDsWithKey("k8s-gpu-3080x2", []string{"gpu-0"}); err == nil {
+		t.Fatal("no error")
 	}
 }

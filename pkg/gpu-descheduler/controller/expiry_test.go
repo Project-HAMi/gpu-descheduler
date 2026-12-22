@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
+	"gpu-descheduler/pkg/gpu-descheduler/cache"
 	clusterstate "gpu-descheduler/pkg/gpu-descheduler/cluster_state"
 )
 
@@ -298,5 +299,27 @@ func TestPinStaysOnAPodThatChanged(t *testing.T) {
 	}
 	if err := e.client.Get(ctx, client.ObjectKeyFromObject(pod), &current); err != nil || current.Annotations[pinKey] != "GPU-0" {
 		t.Errorf("annotations %v, error %v", current.Annotations, err)
+	}
+}
+
+// The user's own pin comes back when the one from the webhook goes.
+func TestUnpinRestoresThePinOfTheUser(t *testing.T) {
+	ctx := context.Background()
+	for _, own := range []string{"GPU-7", "GPU-0"} {
+		pod := podWithLabels("new", nil)
+		pod.Annotations = map[string]string{placementAnnotation: "GPU-0,k8s-node01", pinKey: "GPU-0", cache.OriginalPinAnnotation: own}
+		e := newEvictionEnv(t, pod)
+		for range 2 {
+			var got corev1.Pod
+			if err := e.client.Get(ctx, client.ObjectKeyFromObject(pod), &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.r.unpin(ctx, &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.client.Get(ctx, client.ObjectKeyFromObject(pod), &got); err != nil || got.Annotations[pinKey] != own {
+				t.Fatalf("annotations %v, error %v, want %s", got.Annotations, err, own)
+			}
+		}
 	}
 }

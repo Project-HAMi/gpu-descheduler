@@ -265,9 +265,7 @@ func TestRecreatedPlacementWithUsedReqIDFails(t *testing.T) {
 	if _, err := e.reconcile("move"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := cache.FindPlacementForPod(podWithLabels("new", map[string]string{"app": "web"})); !ok {
-		t.Fatal("placement not offered")
-	}
+	e.use("new", "web")
 	recreated := movePlacement("move", "move-1", "", "web")
 	if err := e.client.Delete(context.Background(), recreated); err != nil {
 		t.Fatal(err)
