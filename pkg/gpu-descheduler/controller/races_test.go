@@ -46,7 +46,7 @@ func TestRefusedEvictionIsNotRetried(t *testing.T) {
 				return c.SubResource(sub).Create(ctx, obj, subObj, opts...)
 			},
 		}).Build()
-	r := &PlacementReconciler{Client: c, Cache: cache.NewPlacementCache(), ClusterState: clusterstate.NewFakeClusterState()}
+	r := &PlacementReconciler{Client: c, Cache: cache.NewPlacementCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults}
 	key := types.NamespacedName{Namespace: "default", Name: "pdb"}
 	for i := 0; i < 3; i++ {
 		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {

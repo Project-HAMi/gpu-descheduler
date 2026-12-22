@@ -16,6 +16,8 @@ import (
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
 	"gpu-descheduler/pkg/gpu-descheduler/cache"
 	clusterstate "gpu-descheduler/pkg/gpu-descheduler/cluster_state"
+	"gpu-descheduler/pkg/gpu-descheduler/defrag"
+	"gpu-descheduler/pkg/gpu-descheduler/snapshot"
 )
 
 func TestPlacementWithMissingTargetDoesNotEvict(t *testing.T) {
@@ -37,7 +39,7 @@ func TestPlacementWithMissingTargetDoesNotEvict(t *testing.T) {
 		},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, pl).WithStatusSubresource(pl).Build()
-	r := &PlacementReconciler{Client: c, Cache: cache.NewPlacementCache(), ClusterState: clusterstate.NewFakeClusterState()}
+	r := &PlacementReconciler{Client: c, Cache: cache.NewPlacementCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults}
 
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "move"}}); err != nil {
 		t.Fatal(err)
@@ -53,4 +55,8 @@ func TestPlacementWithMissingTargetDoesNotEvict(t *testing.T) {
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "victim"}, &corev1.Pod{}); err != nil {
 		t.Fatalf("victim was evicted: %v", err)
 	}
+}
+
+func hamiDefaults(context.Context) (defrag.HAMi, error) {
+	return defrag.HAMi{Device: snapshot.DefaultConfig(), SchedulerName: "hami-scheduler", GPUPolicy: "spread"}, nil
 }

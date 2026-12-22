@@ -132,16 +132,16 @@ func (r *Runner) run(ctx context.Context) {
 }
 
 func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error {
-	hami, err := readHAMi(ctx, r.KubeClient, r.SchedulerNamespace, r.SchedulerService)
+	hami, err := ReadHAMi(ctx, r.KubeClient, r.SchedulerNamespace, r.SchedulerService)
 	if err != nil {
 		return err
 	}
-	s, err := snapshot.Build(ctx, r.Client, hami.device)
+	s, err := snapshot.Build(ctx, r.Client, hami.Device)
 	if err != nil {
 		return err
 	}
 	// HAMi schedules on these nodes only.
-	nodes := labels.SelectorFromSet(hami.nodeSelector)
+	nodes := labels.SelectorFromSet(hami.NodeSelector)
 	maps.DeleteFunc(s.Nodes, func(_ string, n *snapshot.Node) bool { return !nodes.Matches(labels.Set(n.Labels)) })
 
 	eligible, err := r.eligible(ctx, s, now)
@@ -150,7 +150,7 @@ func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error 
 	}
 	plans, unplanned, err := planner.Find(ctx, planner.Config{
 		MinPending: r.Config.MinPending.Duration, MaxMoves: r.Config.MaxMovesPerPlan,
-		SchedulerName: hami.schedulerName, GPUPolicy: hami.gpuPolicy,
+		SchedulerName: hami.SchedulerName, GPUPolicy: hami.GPUPolicy,
 	}, s, eligible, now)
 
 	reported := map[types.UID]string{}

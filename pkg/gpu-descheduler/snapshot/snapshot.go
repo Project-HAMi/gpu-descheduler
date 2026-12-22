@@ -155,7 +155,7 @@ func (s *Snapshot) addPod(pod *corev1.Pod) {
 	} else if !pending {
 		s.Pods[node] = append(s.Pods[node], pod)
 	}
-	requests := s.gpuRequests(pod)
+	requests := s.GPURequests(pod)
 	if pending && requests != nil && pod.DeletionTimestamp == nil {
 		s.Pending = append(s.Pending, PendingPod{Pod: pod, Requests: requests})
 	}
@@ -212,8 +212,9 @@ func refused(pod *corev1.Pod) bool {
 	return false
 }
 
-// gpuRequests returns nil when no container requests a GPU.
-func (s *Snapshot) gpuRequests(pod *corev1.Pod) []device.ContainerDeviceRequest {
+// GPURequests returns one request per container, init containers
+// first, or nil when no container requests a GPU.
+func (s *Snapshot) GPURequests(pod *corev1.Pod) []device.ContainerDeviceRequest {
 	var requests []device.ContainerDeviceRequest
 	found := false
 	for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {

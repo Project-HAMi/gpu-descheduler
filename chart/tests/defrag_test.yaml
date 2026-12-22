@@ -6,9 +6,6 @@ templates:
 tests:
   - it: is off by default and gets no rights
     asserts:
-      - hasDocuments:
-          count: 0
-        template: rbac/hami-config.yaml
       - notContains:
           path: rules
           any: true
@@ -23,9 +20,10 @@ tests:
     set:
       defrag: null
     asserts:
-      - hasDocuments:
-          count: 0
-        template: rbac/hami-config.yaml
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[*]
+          pattern: defrag-config
+        template: deployment.yaml
   - it: passes the values to the binary
     set:
       defrag.mode: DryRun
@@ -57,9 +55,7 @@ tests:
             apiGroups: ["events.k8s.io"]
             resources: ["events"]
             verbs: ["create", "patch"]
-  - it: may read only HAMi's device config
-    set:
-      defrag.mode: DryRun
+  - it: may read only HAMi's device config, also without auto-defrag
     template: rbac/hami-config.yaml
     documentIndex: 0
     asserts:

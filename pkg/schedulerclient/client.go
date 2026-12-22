@@ -19,6 +19,7 @@ package schedulerclient
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -194,6 +195,10 @@ func parseMetricsToClusterInfo(reader io.Reader) (*ClusterInfoResponse, error) {
 			continue
 		}
 
+		// A HAMi scheduler that just started serves no GPUs until it has read the nodes.
+		if value, ok := strings.CutPrefix(line, "hami_scheduler_cache_synced "); ok && strings.TrimSpace(value) == "0" {
+			return nil, errors.New("the HAMi scheduler has not synced its nodes yet")
+		}
 		if !strings.HasPrefix(line, "hami_node_gpu_overview{") {
 			if !isUsageMetricLine(line) {
 				continue
