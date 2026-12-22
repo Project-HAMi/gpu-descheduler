@@ -1,0 +1,101 @@
+suite: Auto-defrag
+templates:
+  - deployment.yaml
+  - rbac/clusterrole.yaml
+  - rbac/hami-config.yaml
+tests:
+  - it: is off by default and gets no rights
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: rbac/hami-config.yaml
+      - notContains:
+          path: rules
+          any: true
+          content:
+            apiGroups: ["policy"]
+        template: rbac/clusterrole.yaml
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[*]
+          pattern: defrag-config
+        template: deployment.yaml
+  - it: is off without defrag values
+    set:
+      defrag: null
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: rbac/hami-config.yaml
+  - it: passes the values to the binary
+    set:
+      defrag.mode: DryRun
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: '--defrag-config={"cooldown":"30m","interval":"1m","maxMovesPerPlan":1,"minPending":"2m","minPodAge":"10m","mode":"DryRun","namespaceSelector":{},"podSelector":{"matchLabels":{"hami.io/defrag-opt-in":"true"}}}'
+        template: deployment.yaml
+  - it: may read namespaces and budgets and write events
+    set:
+      defrag.mode: DryRun
+    template: rbac/clusterrole.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["namespaces"]
+            verbs: ["get", "list", "watch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["policy"]
+            resources: ["poddisruptionbudgets"]
+            verbs: ["get", "list", "watch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["events.k8s.io"]
+            resources: ["events"]
+            verbs: ["create", "patch"]
+  - it: may read only HAMi's device config
+    set:
+      defrag.mode: DryRun
+    template: rbac/hami-config.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: kube-system
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["configmaps"]
+              resourceNames: ["hami-scheduler-device"]
+              verbs: ["get"]
+  - it: follows the scheduler flags
+    set:
+      defrag.mode: DryRun
+      args: ["--v=3", "--scheduler-namespace=gpu", "--scheduler-service=foo-hami-scheduler"]
+    template: rbac/hami-config.yaml
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: gpu
+      - equal:
+          path: rules[0].resourceNames
+          value: ["foo-hami-scheduler-device"]
+        documentIndex: 0
+  - it: follows separate and single-dash flags, the last one wins
+    set:
+      defrag.mode: DryRun
+      args: ["--scheduler-namespace=old", "-scheduler-namespace", "gpu", "-scheduler-service=foo"]
+    template: rbac/hami-config.yaml
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: gpu
+      - equal:
+          path: rules[0].resourceNames
+          value: ["foo-device"]
+        documentIndex: 0

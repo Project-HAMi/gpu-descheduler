@@ -4,6 +4,7 @@ package planner
 
 import (
 	"cmp"
+	"context"
 	"maps"
 	"slices"
 	"time"
@@ -18,7 +19,6 @@ import (
 )
 
 const (
-	schedulerName = "hami-scheduler"
 	// maxMoves caps Config.MaxMoves.
 	maxMoves = 3
 	// placementAnnotation marks a replacement on its way to a target GPU.
@@ -31,6 +31,8 @@ type Config struct {
 	MinPending time.Duration
 	// MaxMoves is the most Pods one plan moves, 1 to 3.
 	MaxMoves int
+	// SchedulerName is the scheduler name HAMi's Pods use.
+	SchedulerName string
 	// GPUPolicy is the HAMi scheduler's --gpu-scheduler-policy.
 	GPUPolicy string
 }
@@ -51,22 +53,33 @@ type Plan struct {
 	Node    string
 	Frees   string
 	Moves   []Move
+	// FreeBefore and FreeAfter are the largest free block on the node's usable
+	// GPUs in MiB, without and with the moves.
+	FreeBefore, FreeAfter int64
 	// Alternatives free another GPU for the same Pod, best first.
 	Alternatives []Plan
 }
 
 // Find returns at most one plan per blocked Pod, highest priority first. Plans
-// do not share capacity or move the same workload twice.
-func Find(cfg Config, s *snapshot.Snapshot, eligible Eligible, now time.Time) []Plan {
+// do not share capacity or move the same workload twice. It also returns the
+// blocked Pods that got no plan. When ctx ends, it returns what it has.
+func Find(ctx context.Context, cfg Config, s *snapshot.Snapshot, eligible Eligible, now time.Time) ([]Plan, []*corev1.Pod, error) {
 	nodes, later := simulate(s), settled(s)
 	moved := map[types.UID]bool{}
 	var plans []Plan
+	var unplanned []*corev1.Pod
 	for _, blocked := range blockedPods(cfg, s, now) {
-		if plan := find(cfg, s, nodes, later, blocked, eligible, moved); plan != nil {
+		plan, fits := find(ctx, cfg, s, nodes, later, blocked, eligible, moved)
+		if err := ctx.Err(); err != nil {
+			return plans, unplanned, err
+		}
+		if plan != nil {
 			plans = append(plans, *plan)
+		} else if !fits {
+			unplanned = append(unplanned, blocked.Pod)
 		}
 	}
-	return plans
+	return plans, unplanned, nil
 }
 
 // blockedPods returns the Pods to plan for, in planning order.
@@ -75,7 +88,7 @@ func blockedPods(cfg Config, s *snapshot.Snapshot, now time.Time) []snapshot.Pen
 	for _, p := range s.Pending {
 		since, ok := unschedulableSince(p.Pod)
 		_, placed := p.Annotations[placementAnnotation]
-		if ok && now.Sub(since) >= cfg.MinPending && p.Spec.SchedulerName == schedulerName && !placed &&
+		if ok && now.Sub(since) >= cfg.MinPending && p.Spec.SchedulerName == cfg.SchedulerName && !placed &&
 			p.Status.NominatedNodeName == "" && !s.Quotas[p.Namespace] && modelled(s, p.Pod) {
 			blocked = append(blocked, p)
 		}
@@ -211,17 +224,18 @@ func singleGPU(requests []device.ContainerDeviceRequest) (device.ContainerDevice
 	return single, single.Nums == 1
 }
 
-func find(cfg Config, s *snapshot.Snapshot, nodes, later []*node, blocked snapshot.PendingPod, eligible Eligible, moved map[types.UID]bool) *Plan {
+// find returns the plan for one Pod, or whether it fits without one.
+func find(ctx context.Context, cfg Config, s *snapshot.Snapshot, nodes, later []*node, blocked snapshot.PendingPod, eligible Eligible, moved map[types.UID]bool) (plan *Plan, fitsAlready bool) {
 	request, single := singleGPU(blocked.Requests)
 	if !single {
-		return nil
+		return nil, false
 	}
 	// It is not blocked by fragmentation if it fits now or will without a move.
 	for _, n := range later {
 		if admits(n.Node, blocked.Pod) && fitsRequests(s.Config, n, blocked.Pod) && slices.ContainsFunc(n.gpus, func(gpu *snapshot.GPU) bool {
 			return selects(blocked.Pod, gpu) && fits(cfg.GPUPolicy, blocked.Pod, request, gpu)
 		}) {
-			return nil
+			return nil, true
 		}
 	}
 	var own *snapshot.AllocatedPod
@@ -245,13 +259,13 @@ func find(cfg Config, s *snapshot.Snapshot, nodes, later []*node, blocked snapsh
 			if !selects(blocked.Pod, gpu) {
 				continue
 			}
-			search := &search{policy: cfg.GPUPolicy, node: n, pods: pods, free: gpu, blocked: blocked.Pod, request: request, moved: maps.Clone(moved)}
+			search := &search{ctx: ctx, policy: cfg.GPUPolicy, node: n, pods: pods, free: gpu, blocked: blocked.Pod, request: request, moved: maps.Clone(moved)}
 			if own != nil {
 				search.own = held(own, gpu)
 			}
 			// An earlier plan already makes room for it.
 			if search.fitsBlocked() {
-				return nil
+				return nil, true
 			}
 			if !s.Nominated[n.Name] {
 				searches = append(searches, search)
@@ -269,15 +283,10 @@ func find(cfg Config, s *snapshot.Snapshot, nodes, later []*node, blocked snapsh
 		}
 	}
 	if len(found) == 0 {
-		return nil
+		return nil, false
 	}
 	slices.SortStableFunc(found, func(a, b *search) int { return a.cost.compare(b.cost) })
 
-	best := found[0]
-	for _, m := range best.best {
-		m.pod.place(m.to, needs(m.pod.request, m.to))
-		moved[workload(m.pod.Pod)] = true
-	}
 	if own != nil {
 		for _, n := range nodes {
 			for _, gpu := range n.gpus {
@@ -285,13 +294,30 @@ func find(cfg Config, s *snapshot.Snapshot, nodes, later []*node, blocked snapsh
 			}
 		}
 	}
+	best := found[0]
+	plan = best.plan()
+	plan.FreeBefore = best.node.largestFree()
+	for _, m := range best.best {
+		m.pod.place(m.to, needs(m.pod.request, m.to))
+		moved[workload(m.pod.Pod)] = true
+	}
+	plan.FreeAfter = best.node.largestFree()
 	charge(best.free, needs(request, best.free))
 	best.node.running = append(best.node.running, blocked.Pod)
-	plan := best.plan()
 	for _, alternative := range found[1:] {
-		plan.Alternatives = append(plan.Alternatives, alternative.plan())
+		plan.Alternatives = append(plan.Alternatives, *alternative.plan())
 	}
-	return &plan
+	return plan, false
+}
+
+func (n *node) largestFree() int64 {
+	var free int64
+	for _, gpu := range n.gpus {
+		if usable(gpu) {
+			free = max(free, gpu.Devmem-gpu.UsedMem)
+		}
+	}
+	return free
 }
 
 // workload identifies what recreates the Pod. Its cooldown starts with the
@@ -324,6 +350,7 @@ func (c cost) compare(o cost) int {
 
 // search looks for the cheapest moves that let the blocked Pod fit on one GPU.
 type search struct {
+	ctx     context.Context
 	policy  string
 	node    *node
 	pods    []*pod // may move for the blocked Pod
@@ -352,7 +379,7 @@ func (s *search) makeRoom(gpu *snapshot.GPU, limit int, ready func() bool, next 
 		next(limit)
 		return
 	}
-	if limit == 0 {
+	if limit == 0 || s.ctx.Err() != nil {
 		return
 	}
 	for _, p := range s.pods {
@@ -392,8 +419,8 @@ func (s *search) keepBest(int) {
 	}
 }
 
-func (s *search) plan() Plan {
-	plan := Plan{Blocked: s.blocked, Node: s.node.Name, Frees: s.free.ID}
+func (s *search) plan() *Plan {
+	plan := &Plan{Blocked: s.blocked, Node: s.node.Name, Frees: s.free.ID}
 	for _, step := range s.best {
 		plan.Moves = append(plan.Moves, Move{
 			Pod: step.pod.Pod, From: step.from.ID, To: step.to.ID, Mem: step.pod.Devices[0].Usedmem,

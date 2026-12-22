@@ -135,6 +135,25 @@ kubectl get hamipodplacements -A
 | `Completed` | 匹配的 Pod 正在运行 |
 | `Failed` | 出错了，原因见 `message` |
 
+## 自动碎片整理（dry run）
+
+GPU 显存总量够用时，Pod 仍可能一直 Pending，因为没有一张 GPU 单独放得下它。设置 `defrag.mode=DryRun` 后，descheduler 每分钟查找这样的 Pod，并报告它会把哪些 Pod 重启到同一节点的其他 GPU 上。它不会移动任何 Pod。
+
+```bash
+helm upgrade <release> <chart> --reset-then-reuse-values --set defrag.mode=DryRun   # Helm 3.14 or later
+kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
+curl -s localhost:8083/api/v1/defrag/plans
+```
+
+只有带 `hami.io/defrag-opt-in: "true"` 标签的 Pod 才会被考虑重启。其他限制见 [chart/values.yaml](chart/values.yaml) 中的 `defrag`。
+
+有计划的 Pod 会收到 `DefragPlanned` 事件。`unplanned` 列出没有计划的 Pod。规划器无法判断的 Pod 两处都不会列出，例如使用 PersistentVolumeClaim、host port 或必需 Pod 亲和性的 Pod，以及命名空间设有 GPU 配额的 Pod。
+
+| 指标 | 含义 |
+|------|------|
+| `hami_descheduler_defrag_blocked_pods` | 上次运行时被阻塞的 Pod 数 |
+| `hami_descheduler_defrag_plans_total{result}` | `planned`：新的或变化的计划，`unplanned`：新出现的无计划 Pod，`error`：失败的运行 |
+
 ## 调试
 
 descheduler 在 8083 端口提供状态：

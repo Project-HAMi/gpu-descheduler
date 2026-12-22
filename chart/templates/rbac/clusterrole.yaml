@@ -50,3 +50,16 @@ rules:
   resourceNames: [{{ include "gpu-descheduler-webhook.fullname" . | quote }}]
   verbs: ["get","update"]
 {{- end }}
+{{- if include "gpu-descheduler-webhook.defrag" . }}
+# What decides whether auto-defrag may move a Pod
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get","list","watch"]
+- apiGroups: ["policy"]
+  resources: ["poddisruptionbudgets"]
+  verbs: ["get","list","watch"]
+# DefragPlanned events
+- apiGroups: ["events.k8s.io"]
+  resources: ["events"]
+  verbs: ["create","patch"]
+{{- end }}

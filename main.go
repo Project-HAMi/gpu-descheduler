@@ -29,6 +29,7 @@ import (
 	v1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
 	"gpu-descheduler/pkg/gpu-descheduler/cache"
 	"gpu-descheduler/pkg/gpu-descheduler/controller"
+	"gpu-descheduler/pkg/gpu-descheduler/defrag"
 	defragwebhook "gpu-descheduler/pkg/gpu-descheduler/webhook"
 	"gpu-descheduler/pkg/schedulerclient"
 	"gpu-descheduler/pkg/webhookcert"
@@ -131,8 +132,15 @@ func main() {
 	flag.StringVar(&certSecret, "cert-secret", "gpu-descheduler-webhook-cert", "Secret in the Pod namespace that stores the managed certificate")
 	flag.StringVar(&webhookService, "webhook-service", "gpu-descheduler-webhook", "Service the managed certificate is issued for")
 	flag.StringVar(&webhookConfig, "webhook-config", "gpu-descheduler-webhook", "MutatingWebhookConfiguration that gets the CA of the managed certificate")
+	var defragFlag string
+	flag.StringVar(&defragFlag, "defrag-config", "", "The chart's defrag values as JSON. Empty disables auto-defrag.")
 	klog.InitFlags(nil)
 	flag.Parse()
+
+	defragConfig, err := defrag.ParseConfig(defragFlag)
+	if err != nil {
+		log.Fatalf("invalid --defrag-config: %v", err)
+	}
 
 	ctrl.SetLogger(klog.NewKlogr())
 
@@ -311,6 +319,21 @@ func main() {
 
 	apiMux := http.NewServeMux()
 	RegisterAllAPIHandlers(apiMux, clusterState, placementCache)
+
+	if defragConfig.Mode == defrag.ModeDryRun {
+		runner := &defrag.Runner{
+			Config:             defragConfig,
+			Client:             mgr.GetClient(),
+			KubeClient:         k8sClient,
+			Recorder:           mgr.GetEventRecorder("gpu-descheduler"),
+			SchedulerNamespace: schedulerNamespace,
+			SchedulerService:   schedulerService,
+		}
+		if err := mgr.Add(runner); err != nil {
+			log.Fatalf("add defrag dry run: %v", err)
+		}
+		apiMux.Handle("/api/v1/defrag/plans", runner)
+	}
 
 	apiServer := newAPIServer(":8083", apiMux)
 
