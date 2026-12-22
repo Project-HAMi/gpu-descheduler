@@ -162,7 +162,7 @@ func TestRefusedPodIsPending(t *testing.T) {
 	}
 	for reason, wantPending := range map[string]int{
 		corev1.PodReasonUnschedulable:  1,
-		corev1.PodReasonSchedulerError: 0, // HAMi still counts it until the next Filter
+		corev1.PodReasonSchedulerError: 0,
 	} {
 		c := captured(t)
 		c.pods.Items = make([]corev1.Pod, 1)
@@ -171,8 +171,9 @@ func TestRefusedPodIsPending(t *testing.T) {
 		}
 		c.pods.Items[0].Status.Conditions[0].Reason = reason
 		s := build(t, c)
-		if len(s.Pending) != wantPending || len(s.Allocated) != 1-wantPending {
-			t.Errorf("%s: got %d pending and %d allocated Pods", reason, len(s.Pending), len(s.Allocated))
+		// HAMi can count the old allocation either way, but the Pod runs nowhere.
+		if len(s.Pending) != wantPending || len(s.Allocated) != 1 || len(s.Pods["gpu-node-1"]) != 1-wantPending {
+			t.Errorf("%s: got %d pending, %d allocated and %d Pods on the node", reason, len(s.Pending), len(s.Allocated), len(s.Pods["gpu-node-1"]))
 		}
 	}
 }

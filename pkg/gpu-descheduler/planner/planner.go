@@ -58,11 +58,11 @@ type Plan struct {
 // Find returns at most one plan per blocked Pod, highest priority first. Plans
 // do not share capacity or move the same workload twice.
 func Find(cfg Config, s *snapshot.Snapshot, eligible Eligible, now time.Time) []Plan {
-	nodes := simulate(s)
+	nodes, later := simulate(s), settled(s)
 	moved := map[types.UID]bool{}
 	var plans []Plan
 	for _, blocked := range blockedPods(cfg, s, now) {
-		if plan := find(cfg, s, nodes, blocked, eligible, moved); plan != nil {
+		if plan := find(cfg, s, nodes, later, blocked, eligible, moved); plan != nil {
 			plans = append(plans, *plan)
 		}
 	}
@@ -148,17 +148,49 @@ func simulate(s *snapshot.Snapshot) []*node {
 	return nodes
 }
 
+// settled simulates the nodes without the Pods that are about to give their GPU
+// share back: terminating ones, and pending ones that hold it from a failed bind.
+func settled(s *snapshot.Snapshot) []*node {
+	pending := map[types.UID]bool{}
+	for _, p := range s.Pending {
+		pending[p.UID] = true
+	}
+	nodes := simulate(s)
+	for _, n := range nodes {
+		n.running = slices.DeleteFunc(n.running, func(p *corev1.Pod) bool { return p.DeletionTimestamp != nil })
+		for i := range s.Allocated {
+			if p := &s.Allocated[i]; p.DeletionTimestamp != nil || pending[p.UID] {
+				for _, gpu := range n.gpus {
+					release(gpu, held(p, gpu))
+				}
+			}
+		}
+	}
+	return nodes
+}
+
+// held returns what the Pod holds on the GPU.
+func held(p *snapshot.AllocatedPod, gpu *snapshot.GPU) usage {
+	var u usage
+	for _, d := range p.Devices {
+		if d.UUID == gpu.ID {
+			u = usage{d.Slots, d.Usedmem, d.Usedcores}
+		}
+	}
+	return u
+}
+
 // add keeps the Pod if a replacement could run on this node.
 func (n *node) add(s *snapshot.Snapshot, p *snapshot.AllocatedPod) {
 	request, single := singleGPU(p.Requests)
-	// A quota that was lowered may refuse the replacement.
-	if !single || len(p.Devices) != 1 || s.Quotas[p.Namespace] || !replaceable(p.Pod) || !admits(n.Node, p.Pod) {
+	// Before it is bound there is nothing to restart. A quota that was lowered
+	// may refuse the replacement.
+	if !single || p.Spec.NodeName == "" || len(p.Devices) != 1 || s.Quotas[p.Namespace] || !replaceable(p.Pod) || !admits(n.Node, p.Pod) {
 		return
 	}
-	d := p.Devices[0]
 	for _, gpu := range n.gpus {
-		if gpu.ID == d.UUID {
-			n.pods = append(n.pods, &pod{AllocatedPod: p, request: request, gpu: gpu, used: usage{d.Slots, d.Usedmem, d.Usedcores}})
+		if gpu.ID == p.Devices[0].UUID {
+			n.pods = append(n.pods, &pod{AllocatedPod: p, request: request, gpu: gpu, used: held(p, gpu)})
 		}
 	}
 }
@@ -179,10 +211,24 @@ func singleGPU(requests []device.ContainerDeviceRequest) (device.ContainerDevice
 	return single, single.Nums == 1
 }
 
-func find(cfg Config, s *snapshot.Snapshot, nodes []*node, blocked snapshot.PendingPod, eligible Eligible, moved map[types.UID]bool) *Plan {
+func find(cfg Config, s *snapshot.Snapshot, nodes, later []*node, blocked snapshot.PendingPod, eligible Eligible, moved map[types.UID]bool) *Plan {
 	request, single := singleGPU(blocked.Requests)
 	if !single {
 		return nil
+	}
+	// It is not blocked by fragmentation if it fits now or will without a move.
+	for _, n := range later {
+		if admits(n.Node, blocked.Pod) && fitsRequests(s.Config, n, blocked.Pod) && slices.ContainsFunc(n.gpus, func(gpu *snapshot.GPU) bool {
+			return selects(blocked.Pod, gpu) && fits(cfg.GPUPolicy, blocked.Pod, request, gpu)
+		}) {
+			return nil
+		}
+	}
+	var own *snapshot.AllocatedPod
+	for i := range s.Allocated {
+		if s.Allocated[i].UID == blocked.UID {
+			own = &s.Allocated[i]
+		}
 	}
 	var searches []*search
 	for _, n := range nodes {
@@ -199,13 +245,16 @@ func find(cfg Config, s *snapshot.Snapshot, nodes []*node, blocked snapshot.Pend
 			if !selects(blocked.Pod, gpu) {
 				continue
 			}
-			// It is not blocked by fragmentation if it fits now, or if an earlier
-			// plan already makes room for it.
-			if fits(cfg.GPUPolicy, blocked.Pod, request, s.Nodes[n.Name].GPUs[gpu.ID]) || fits(cfg.GPUPolicy, blocked.Pod, request, gpu) {
+			search := &search{policy: cfg.GPUPolicy, node: n, pods: pods, free: gpu, blocked: blocked.Pod, request: request, moved: maps.Clone(moved)}
+			if own != nil {
+				search.own = held(own, gpu)
+			}
+			// An earlier plan already makes room for it.
+			if search.fitsBlocked() {
 				return nil
 			}
 			if !s.Nominated[n.Name] {
-				searches = append(searches, &search{policy: cfg.GPUPolicy, node: n, pods: pods, free: gpu, blocked: blocked.Pod, request: request, moved: maps.Clone(moved)})
+				searches = append(searches, search)
 			}
 		}
 	}
@@ -228,6 +277,13 @@ func find(cfg Config, s *snapshot.Snapshot, nodes []*node, blocked snapshot.Pend
 	for _, m := range best.best {
 		m.pod.place(m.to, needs(m.pod.request, m.to))
 		moved[workload(m.pod.Pod)] = true
+	}
+	if own != nil {
+		for _, n := range nodes {
+			for _, gpu := range n.gpus {
+				release(gpu, held(own, gpu))
+			}
+		}
 	}
 	charge(best.free, needs(request, best.free))
 	best.node.running = append(best.node.running, blocked.Pod)
@@ -274,6 +330,7 @@ type search struct {
 	free    *snapshot.GPU
 	blocked *corev1.Pod
 	request device.ContainerDeviceRequest
+	own     usage              // the blocked Pod's old share of free, HAMi drops it first
 	moved   map[types.UID]bool // workloads
 
 	steps []step
@@ -281,7 +338,11 @@ type search struct {
 	cost  cost
 }
 
-func (s *search) fitsBlocked() bool { return fits(s.policy, s.blocked, s.request, s.free) }
+func (s *search) fitsBlocked() bool {
+	gpu := *s.free
+	release(&gpu, s.own)
+	return fits(s.policy, s.blocked, s.request, &gpu)
+}
 
 // makeRoom calls next with the moves left for every way to make ready true by
 // moving at most limit Pods, the first of them off gpu. A target that is too
