@@ -19,6 +19,7 @@ import (
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
 	"gpu-descheduler/pkg/gpu-descheduler/cache"
 	clusterstate "gpu-descheduler/pkg/gpu-descheduler/cluster_state"
+	"gpu-descheduler/pkg/gpu-descheduler/snapshot"
 	"gpu-descheduler/pkg/gpu-descheduler/uuidkey"
 )
 
@@ -87,7 +88,7 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	var annotationKey string
 	for _, pl := range cache.PlacementsForPod(pod) {
 		var err error
-		if gpuUUIDs, annotationKey, err = m.resolveGPUDeviceUUIDsWithKey(pl.Spec.NodeName, pl.Spec.GPUDevices); err == nil {
+		if gpuUUIDs, annotationKey, err = m.resolveGPUDeviceUUIDsWithKey(ctx, pl.Spec.NodeName, pl.Spec.GPUDevices); err == nil {
 			placement = pl
 			break
 		}
@@ -248,7 +249,11 @@ func parseDeviceSpec(deviceSpec string) (deviceIndex uint, corePercentage int, e
 // resolveGPUDeviceUUIDsWithKey converts device spec list to real GPU UUID list and returns correct annotation key
 // Input: nodeName="aitem-node", deviceSpecs=["gpu-0/70", "gpu-1/70"]
 // Improved: Returns comprehensive error list instead of failing on first error
-func (m *PodMutator) resolveGPUDeviceUUIDsWithKey(nodeName string, deviceSpecs []string) (uuids []string, annotationKey string, err error) {
+func (m *PodMutator) resolveGPUDeviceUUIDsWithKey(ctx context.Context, nodeName string, deviceSpecs []string) (uuids []string, annotationKey string, err error) {
+	var node corev1.Node
+	if err := m.Client.Get(ctx, client.ObjectKey{Name: nodeName}, &node); client.IgnoreNotFound(err) != nil {
+		return nil, "", err
+	}
 	var validationErrors []string
 
 	for i, spec := range deviceSpecs {
@@ -273,10 +278,8 @@ func (m *PodMutator) resolveGPUDeviceUUIDsWithKey(nodeName string, deviceSpecs [
 			continue
 		}
 
-		if !deviceInfo.Health {
-			errMsg := fmt.Sprintf("gpuDevices[%d]: device index %d on node '%s' is not healthy (status: unknown)", i, deviceIndex, nodeName)
-			validationErrors = append(validationErrors, errMsg)
-			klog.Errorf("Device index %d on node %s is not healthy", deviceIndex, nodeName)
+		if err := snapshot.CheckHealth(&node, deviceInfo.ID); err != nil {
+			validationErrors = append(validationErrors, fmt.Sprintf("gpuDevices[%d]: %v", i, err))
 			continue
 		}
 

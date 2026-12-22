@@ -5,6 +5,7 @@ package snapshot
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
@@ -128,6 +129,25 @@ func (s *Snapshot) addNode(node *corev1.Node) {
 		gpus[info.ID] = &GPU{DeviceInfo: *info, Cordoned: isCordoned}
 	}
 	s.Nodes[node.Name] = &Node{Node: node, GPUs: gpus}
+}
+
+// CheckHealth returns an error when HAMi puts no Pod on the device because it is
+// cordoned or, for an NVIDIA GPU, unhealthy. HAMi's metrics do not tell.
+func CheckHealth(node *corev1.Node, uuid string) error {
+	_, refused := common.CordonedDevices(node.Annotations)[uuid]
+	if register, ok := node.Annotations[registerAnnotation]; ok {
+		gpus, err := device.UnMarshalNodeDevices(register)
+		if err != nil {
+			return fmt.Errorf("read the GPUs of node %s: %w", node.Name, err)
+		}
+		refused = refused || slices.ContainsFunc(gpus, func(gpu *device.DeviceInfo) bool {
+			return gpu != nil && gpu.ID == uuid && !gpu.Health
+		})
+	}
+	if refused {
+		return fmt.Errorf("%s on node %s is unhealthy or cordoned", uuid, node.Name)
+	}
+	return nil
 }
 
 // addQuota mirrors HAMi, which ignores scoped quotas and counts memory and

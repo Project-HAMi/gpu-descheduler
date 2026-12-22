@@ -100,7 +100,7 @@ kubectl apply -f chart/templates/crd/hamipodplacement.yaml
 
 A placement is used by one Pod. That Pod must use `schedulerName: hami-scheduler` and match `podSelector`. When several placements match a Pod, the oldest one is used. The placement status and the annotation `hami.placement.com/placement-ref` on the Pod record the use, so a restart does not offer the placement again.
 
-If the Pod is refused later in the same request, for example by a quota, the placement is offered again after a minute. If the target GPU is gone when the Pod is created, the next matching placement is used, or none, and the client gets a warning.
+If the Pod is refused later in the same request, for example by a quota, the placement is offered again after 90 seconds. If the target GPU is gone, unhealthy or cordoned when the Pod is created, the next matching placement is used, or none. The reason is in a warning to the client or, if the placement failed before, in its status.
 
 A placement overrides a GPU pin that the Pod already has, such as `nvidia.com/use-gpuuuid`. The old value is kept in the annotation `hami.placement.com/original-pin`, and automatic defragmentation does not move such a Pod.
 
@@ -178,7 +178,7 @@ A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the bl
 
 | Metric | Meaning |
 |--------|---------|
-| `hami_descheduler_defrag_blocked_pods` | Blocked Pods in the last run, NaN if it failed |
+| `hami_descheduler_defrag_blocked_pods` | Blocked Pods in the last run, NaN if it failed or auto-defrag is off |
 | `hami_descheduler_defrag_plans_total{result}` | `planned`: new or changed plans, `unplanned`: Pods that newly have none, `error`: failed runs |
 
 ## Debugging

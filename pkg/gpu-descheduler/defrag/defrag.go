@@ -47,7 +47,7 @@ const (
 var (
 	blockedPods = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "hami_descheduler_defrag_blocked_pods",
-		Help: "Pods that waited longer than minPending in the last run, with or without a plan.",
+		Help: "Pods that waited longer than minPending in the last run, with or without a plan. NaN without a successful run.",
 	})
 	plansTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "hami_descheduler_defrag_plans_total",
@@ -57,6 +57,7 @@ var (
 
 func init() {
 	metrics.Registry.MustRegister(blockedPods, plansTotal)
+	blockedPods.Set(math.NaN())
 	for _, result := range []string{resultPlanned, resultUnplanned, resultError} {
 		plansTotal.WithLabelValues(result)
 	}

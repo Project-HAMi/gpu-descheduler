@@ -224,8 +224,8 @@ const ConsumedReqIDTTL = 24 * time.Hour
 
 // admissionGrace is how long an admitted Pod may take to appear. The API server
 // gives up on a request after a minute, so then the Pod was refused, for example
-// by a quota.
-const admissionGrace = time.Minute
+// by a quota. The rest is for a slow watch.
+const admissionGrace = 90 * time.Second
 
 // PlacementRefAnnotation names the placement a Pod was created with, as <name>/<uid>.
 const PlacementRefAnnotation = "hami.placement.com/placement-ref"

@@ -7,12 +7,10 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
 	"gpu-descheduler/pkg/gpu-descheduler/cache"
-	clusterstate "gpu-descheduler/pkg/gpu-descheduler/cluster_state"
 )
 
 func TestDryRunLeavesPlacementForRealCreate(t *testing.T) {
@@ -31,7 +29,7 @@ func TestDryRunLeavesPlacementForRealCreate(t *testing.T) {
 		UID: "preview", Operation: admissionv1.Create, DryRun: &dryRun,
 		Object: runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"worker","namespace":"default"},"spec":{"schedulerName":"hami-scheduler"}}`)},
 	}}
-	m := PodMutator{Decoder: admission.NewDecoder(scheme.Scheme), ClusterState: clusterstate.NewFakeClusterState()}
+	m := newMutator()
 	preview := m.Handle(t.Context(), req)
 	if !preview.Allowed || !bytes.Contains(preview.Patch, []byte("GPU-7e6e20c7")) {
 		t.Fatalf("missing preview GPU patch: %+v", preview)
@@ -64,7 +62,7 @@ func TestUnresolvedPlacementIsNotApplied(t *testing.T) {
 		UID: "rejected", Operation: admissionv1.Create,
 		Object: runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"worker","namespace":"default"},"spec":{"schedulerName":"hami-scheduler"}}`)},
 	}}
-	m := PodMutator{Decoder: admission.NewDecoder(scheme.Scheme), ClusterState: clusterstate.NewFakeClusterState()}
+	m := newMutator()
 	if resp := m.Handle(t.Context(), req); !resp.Allowed || resp.Patch != nil || len(resp.Warnings) != 1 {
 		t.Fatalf("want the Pod unchanged and a warning: %+v", resp)
 	}

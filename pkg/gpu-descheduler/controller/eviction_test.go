@@ -222,6 +222,54 @@ func TestUnansweredEvictionIsRepeated(t *testing.T) {
 	}
 }
 
+func TestAnswersOfTheEviction(t *testing.T) {
+	pods := schema.GroupResource{Resource: "pods"}
+	for _, tc := range []struct {
+		answer error
+		phase  string
+		fails  bool
+	}{
+		{nil, "EvictingOldPod", false},
+		{apierrors.NewNotFound(pods, "old"), "EvictingOldPod", false}, // gone already
+		{apierrors.NewConflict(pods, "old", errors.New("uid")), "EvictingOldPod", false},
+		{apierrors.NewTimeoutError("later", 1), "EvictingOldPod", true},
+		{apierrors.NewServerTimeout(pods, "create", 1), "EvictingOldPod", true},
+		{apierrors.NewForbidden(pods, "old", errors.New("no")), "Failed", false},
+	} {
+		e := newEvictionEnv(t, movePlacement("move", "move-1", "old", "web"), oldPod("old", "web", time.Hour))
+		e.refuse = tc.answer
+		result, err := e.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "move"}})
+		var pl placementv1.HamiPodPlacement
+		if getErr := e.client.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "move"}, &pl); getErr != nil {
+			t.Fatal(getErr)
+		}
+		// Nothing else looks for the end of the old Pod.
+		waits := result.RequeueAfter == 5*time.Second
+		if (err != nil) != tc.fails || pl.Status.Phase != tc.phase || waits != (tc.phase == "EvictingOldPod" && !tc.fails) {
+			t.Errorf("%v: phase %q, result %+v, error %v", tc.answer, pl.Status.Phase, result, err)
+		}
+	}
+}
+
+// The target must be healthy without an eviction too, and it can recover.
+func TestUnhealthyTargetIsNotOffered(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8s-node01", Annotations: map[string]string{
+		"hami.io/node-nvidia-register": `[{"id":"GPU-1864e608-c5ce-a88f-c536-8e07b15a3743","type":"NVIDIA","health":true}]`,
+		"hami.io/device-cordon":        "GPU-1864e608-c5ce-a88f-c536-8e07b15a3743",
+	}}}
+	e := newEvictionEnv(t, node, movePlacement("move", "move-1", "", "web"))
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || !strings.Contains(pl.Status.Message, "cordoned") || e.offered("web") {
+		t.Fatalf("status %+v, offered %v, error %v", pl.Status, e.offered("web"), err)
+	}
+	delete(node.Annotations, "hami.io/device-cordon")
+	if err := e.client.Update(context.Background(), node); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Pending" || !e.offered("web") {
+		t.Fatalf("status %+v, offered %v, error %v", pl.Status, e.offered("web"), err)
+	}
+}
+
 func TestDuplicateReqIDEvictsOnce(t *testing.T) {
 	first, second := movePlacement("b", "same", "old-b", "b"), movePlacement("a", "same", "old-a", "a")
 	second.CreationTimestamp = metav1.NewTime(placed.Add(time.Second))
@@ -297,6 +345,10 @@ func TestEvictionFollowsHAMisRules(t *testing.T) {
 	sick, cordoned := node.DeepCopy(), node.DeepCopy()
 	sick.Annotations["hami.io/node-nvidia-register"] = strings.ReplaceAll(sick.Annotations["hami.io/node-nvidia-register"], `"health":true`, `"health":false`)
 	cordoned.Annotations["hami.io/device-cordon"] = "GPU-1864e608-c5ce-a88f-c536-8e07b15a3743"
+	const id = "GPU-1864e608-c5ce-a88f-c536-8e07b15a3743"
+	amd := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8s-node01", Annotations: map[string]string{"hami.io/device-cordon": id}}}
+	oldMIG := neighbour.DeepCopy() // its GPU left MIG mode
+	oldMIG.Annotations["hami.io/vgpu-mig-allocations"] = "[]"
 	other := func(pl *placementv1.HamiPodPlacement, _ *corev1.Pod) {
 		pl.Spec.PodSelector.MatchLabels["app"] = "other"
 	}
@@ -319,6 +371,8 @@ func TestEvictionFollowsHAMisRules(t *testing.T) {
 		"for another workload":    {change: other, phase: "EvictingOldPod", evicted: 1},
 		"unhealthy GPU":           {node: sick, change: other, phase: "Failed", message: "unhealthy or cordoned"},
 		"cordoned GPU":            {node: cordoned, change: other, phase: "Failed", message: "unhealthy or cordoned"},
+		"cordoned AMD GPU":        {node: amd, change: other, phase: "Failed", message: "unhealthy or cordoned"},
+		"GPU that left MIG mode":  {objs: []client.Object{oldMIG}, change: other, phase: "Failed", message: "is unhealthy"},
 		"scheduler of its own":    {change: func(_ *placementv1.HamiPodPlacement, pod *corev1.Pod) { pod.Spec.SchedulerName = "my-hami" }, phase: "Failed", message: "uses the scheduler my-hami"},
 		"HAMi cannot be read now": {hami: errors.New("no running scheduler"), message: "Waiting to evict pod old: no running scheduler"},
 	} {

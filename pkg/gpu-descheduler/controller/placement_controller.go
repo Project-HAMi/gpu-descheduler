@@ -165,6 +165,11 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// Phase 2: check the target node and GPUs
 	nodeExists := r.ClusterState.NodeExists(pl.Spec.NodeName)
 	allDevicesValid := true
+	var unhealthy error
+	var node corev1.Node
+	if err := r.Get(ctx, client.ObjectKey{Name: pl.Spec.NodeName}, &node); client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
 	for _, deviceSpec := range pl.Spec.GPUDevices {
 		deviceIndex, parseErr := parseDeviceSpecFromController(deviceSpec)
 		if parseErr != nil {
@@ -178,10 +183,13 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			allDevicesValid = false
 			break
 		}
+		if dev, ok := r.ClusterState.GetDeviceInfoByIndexOnNode(pl.Spec.NodeName, deviceIndex); ok && unhealthy == nil {
+			unhealthy = snapshot.CheckHealth(&node, dev.ID)
+		}
 	}
 
 	status := pl.Status.DeepCopy()
-	if nodeExists && allDevicesValid && len(pl.Spec.GPUDevices) > 0 {
+	if nodeExists && allDevicesValid && unhealthy == nil && len(pl.Spec.GPUDevices) > 0 {
 		status.Phase = "Pending"
 		status.Message = "Waiting for pod to be created"
 	} else if !nodeExists {
@@ -190,6 +198,9 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	} else if !allDevicesValid {
 		status.Phase = "Failed"
 		status.Message = "One or more GPU devices do not exist on target node"
+	} else if unhealthy != nil {
+		status.Phase = "Failed"
+		status.Message = "Target " + unhealthy.Error()
 	} else {
 		status.Phase = "Failed"
 		status.Message = "No GPU devices specified"
@@ -243,10 +254,14 @@ func (r *PlacementReconciler) placedPod(ctx context.Context, pl *placementv1.Ham
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
+		// A copy of the Pod carries the reference too.
+		if pl.Status.MatchedPodName != "" && pl.Status.MatchedPodName != pod.Name {
+			continue
+		}
 		ref, tracked := pod.Annotations[cache.PlacementRefAnnotation]
 		_, placed := pod.Annotations[placementAnnotation]
 		// 0.0.3 wrote no reference, only the name into the status.
-		if ref == cache.PlacementRef(pl) || (!tracked && placed && pl.Status.Phase == "Matched" && pl.Status.MatchedPodName == pod.Name) {
+		if ref == cache.PlacementRef(pl) || (!tracked && placed && pl.Status.Phase == "Matched" && pl.Status.MatchedPodName != "") {
 			return pod, nil
 		}
 	}
@@ -446,6 +461,10 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 		return fmt.Errorf("no GPU devices specified"), nil
 	}
 	var indexes []uint
+	var node corev1.Node
+	if err := r.Get(ctx, client.ObjectKey{Name: pl.Spec.NodeName}, &node); client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
 	for _, spec := range pl.Spec.GPUDevices {
 		index, err := parseDeviceSpecFromController(spec)
 		if err != nil {
@@ -453,6 +472,11 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 		}
 		if !r.ClusterState.DeviceExistsByIndexOnNode(pl.Spec.NodeName, index) {
 			return fmt.Errorf("gpu-%d not found or unhealthy on node %s", index, pl.Spec.NodeName), nil
+		}
+		if dev, ok := r.ClusterState.GetDeviceInfoByIndexOnNode(pl.Spec.NodeName, index); ok {
+			if err := snapshot.CheckHealth(&node, dev.ID); err != nil {
+				return err, nil
+			}
 		}
 		indexes = append(indexes, index)
 	}
@@ -472,8 +496,8 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 			return fmt.Errorf("HAMi does not schedule on node %s", n.Name), nil
 		}
 		for _, gpu := range n.GPUs {
-			if slices.Contains(indexes, gpu.Index) && (!gpu.Health || gpu.Cordoned) {
-				return fmt.Errorf("gpu-%d on node %s is unhealthy or cordoned", gpu.Index, n.Name), nil
+			if slices.Contains(indexes, gpu.Index) && !gpu.Health {
+				return fmt.Errorf("gpu-%d on node %s is unhealthy", gpu.Index, n.Name), nil
 			}
 		}
 	}

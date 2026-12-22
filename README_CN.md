@@ -100,7 +100,7 @@ kubectl apply -f chart/templates/crd/hamipodplacement.yaml
 
 一个 placement 只给一个 Pod 用。这个 Pod 必须使用 `schedulerName: hami-scheduler`，并匹配 `podSelector`。多个 placement 匹配同一个 Pod 时，使用最早创建的那个。placement 的 status 和 Pod 上的注解 `hami.placement.com/placement-ref` 会记录它已被使用，所以重启后也不会再给别的 Pod 用。
 
-如果 Pod 在同一请求的后续阶段被拒绝，比如被配额拒绝，placement 会在一分钟后重新可用。如果创建 Pod 时目标 GPU 已不存在，会使用下一个匹配的 placement，没有则不使用，客户端会收到警告。
+如果 Pod 在同一请求的后续阶段被拒绝，比如被配额拒绝，placement 会在 90 秒后重新可用。如果创建 Pod 时目标 GPU 已不存在、不健康或被 cordon，会使用下一个匹配的 placement，没有则不使用。原因见客户端收到的警告；如果 placement 在此之前已失败，则见其 status。
 
 placement 会覆盖 Pod 自带的 GPU 绑定，例如 `nvidia.com/use-gpuuuid`。原来的值保存在注解 `hami.placement.com/original-pin` 里，自动碎片整理不会移动这样的 Pod。
 
@@ -178,7 +178,7 @@ curl -s localhost:8083/api/v1/defrag/plans
 
 | 指标 | 含义 |
 |------|------|
-| `hami_descheduler_defrag_blocked_pods` | 上次运行时被阻塞的 Pod 数，运行失败时为 NaN |
+| `hami_descheduler_defrag_blocked_pods` | 上次运行时被阻塞的 Pod 数，运行失败或自动碎片整理关闭时为 NaN |
 | `hami_descheduler_defrag_plans_total{result}` | `planned`：新的或变化的计划，`unplanned`：新出现的无计划 Pod，`error`：失败的运行 |
 
 ## 调试
