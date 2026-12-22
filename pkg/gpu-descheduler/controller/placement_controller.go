@@ -197,6 +197,11 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.fail(ctx, &pl, fmt.Sprintf("Duplicate ReqID detected: %s is already used by placement %s/%s", pl.Spec.ReqID, other.Namespace, other.Name))
 	}
 
+	// A refused eviction is final, also when the Pod ends later.
+	if pl.Spec.EvictPod != "" && pl.Status.Phase == "Failed" {
+		return ctrl.Result{}, nil
+	}
+
 	r.Cache.AddOrUpdate(&pl)
 
 	if r.ClusterState == nil || !r.ClusterState.IsReady() {
@@ -355,28 +360,24 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 // evict evicts the Pod unless it is already terminating. A restart between the
 // status update and the eviction repeats the eviction.
 func (r *PlacementReconciler) evict(ctx context.Context, pl *placementv1.HamiPodPlacement, pod *corev1.Pod, selector labels.Selector) (ctrl.Result, error) {
-	// A refused eviction, for example by a PodDisruptionBudget, is final.
-	if pl.Status.Phase == "Failed" {
-		return ctrl.Result{}, nil
+	// Evicting is irreversible, so refuse it when the target cannot take the Pod.
+	if pod.DeletionTimestamp == nil {
+		refusal, err := r.checkTarget(ctx, pl, pod, selector)
+		if refusal != nil {
+			return r.fail(ctx, pl, fmt.Sprintf("Not evicting pod %s: %v", pod.Name, refusal))
+		}
+		if err != nil {
+			if message := fmt.Sprintf("Waiting to evict pod %s: %v", pod.Name, err); pl.Status.Message != message {
+				pl.Status.Message = message
+				if updateErr := r.Status().Update(ctx, pl); updateErr != nil {
+					return ctrl.Result{}, updateErr
+				}
+			}
+			klog.ErrorS(err, "Cannot check the eviction target yet", "placement", klog.KObj(pl))
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
 	}
 	if pl.Status.Phase != "EvictingOldPod" {
-		// Evicting is irreversible, so refuse it when the target cannot take the Pod.
-		if pod.DeletionTimestamp == nil {
-			refusal, err := r.checkTarget(ctx, pl, pod, selector)
-			if refusal != nil {
-				return r.fail(ctx, pl, fmt.Sprintf("Not evicting pod %s: %v", pod.Name, refusal))
-			}
-			if err != nil {
-				if message := fmt.Sprintf("Waiting to evict pod %s: %v", pod.Name, err); pl.Status.Message != message {
-					pl.Status.Message = message
-					if updateErr := r.Status().Update(ctx, pl); updateErr != nil {
-						return ctrl.Result{}, updateErr
-					}
-				}
-				klog.ErrorS(err, "Cannot check the eviction target yet", "placement", klog.KObj(pl))
-				return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-			}
-		}
 		pl.Status.Phase = "EvictingOldPod"
 		pl.Status.Message = fmt.Sprintf("Evicting old pod %s to allow migration", pod.Name)
 		if err := r.Status().Update(ctx, pl); err != nil {
@@ -389,7 +390,13 @@ func (r *PlacementReconciler) evict(ctx context.Context, pl *placementv1.HamiPod
 			ObjectMeta:    metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace},
 			DeleteOptions: &metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(pod.UID))},
 		}
-		if err := r.SubResource("eviction").Create(ctx, pod, eviction); err != nil && !errors.IsNotFound(err) && !errors.IsConflict(err) {
+		err := r.SubResource("eviction").Create(ctx, pod, eviction)
+		var answer errors.APIStatus
+		switch {
+		case err == nil, errors.IsNotFound(err), errors.IsConflict(err):
+		case !stderrors.As(err, &answer), errors.IsTimeout(err), errors.IsServerTimeout(err), errors.IsServiceUnavailable(err):
+			return ctrl.Result{}, err // the eviction may have happened
+		default:
 			return r.fail(ctx, pl, fmt.Sprintf("Failed to evict old pod %s: %v", pod.Name, err))
 		}
 		klog.InfoS("Evicted the old Pod", "pod", klog.KObj(pod), "uid", pod.UID, "placement", klog.KObj(pl))

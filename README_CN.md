@@ -117,7 +117,9 @@ kubectl get hamipodplacements -A
 
 ### 驱逐
 
-驱逐 `evictPod` 之前，控制器会检查目标 GPU。GPU 必须存在，并且放得下这个 Pod。否则 placement 失败，Pod 继续运行。
+驱逐 `evictPod` 之前，控制器会检查目标 GPU。GPU 必须存在，并且放得下这个 Pod。否则 placement 失败，Pod 继续运行。对于 hami-core 模式的 NVIDIA GPU，检查遵循 HAMi 自己的规则；其他 GPU 只比较空闲显存和算力。
+
+Pod 保留自己的终止宽限期。比 placement 更新的 Pod 不会被驱逐：它被视为替代 Pod，例如名称不变的 StatefulSet Pod。
 
 如果驱逐被拒绝，比如被 PodDisruptionBudget 拒绝，placement 失败，不会重试驱逐。
 

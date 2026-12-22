@@ -241,13 +241,15 @@ func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, now time.Ti
 }
 
 // addPlacement notes a placement of the Pod or its workload. A placement names
-// the workload only by its Pod selector.
+// the workload only by its Pod selector. A Pod newer than the placement is not
+// the one it evicts, it only has the same name.
 func addPlacement(c *eligibility.Candidate, placement *placementv1.HamiPodPlacement) {
 	if placement.Namespace != c.Pod.Namespace {
 		return
 	}
 	selector, err := metav1.LabelSelectorAsSelector(&placement.Spec.PodSelector)
-	if placement.Spec.EvictPod != c.Pod.Name && (err != nil || !selector.Matches(labels.Set(c.Pod.Labels))) {
+	evicts := placement.Spec.EvictPod == c.Pod.Name && !c.Pod.CreationTimestamp.After(placement.CreationTimestamp.Time)
+	if !evicts && (err != nil || !selector.Matches(labels.Set(c.Pod.Labels))) {
 		return
 	}
 	switch placement.Status.Phase {

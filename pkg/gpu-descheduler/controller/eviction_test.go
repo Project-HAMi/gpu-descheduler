@@ -156,6 +156,36 @@ func TestRefusedEvictionIsReportedAfterAFailedWrite(t *testing.T) {
 	}
 }
 
+// The target can fill up between the status write and the repeated eviction.
+func TestInterruptedEvictionChecksTheTargetAgain(t *testing.T) {
+	pl := movePlacement("move", "move-1", "old", "web")
+	pl.Status.Phase, pl.Spec.GPUDevices = "EvictingOldPod", []string{"gpu-7"}
+	e := newEvictionEnv(t, pl, oldPod("old", "web", time.Hour))
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || len(e.evicted) != 0 {
+		t.Fatalf("status %+v, %d evictions, error %v", pl.Status, len(e.evicted), err)
+	}
+	if err := e.client.Delete(context.Background(), oldPod("old", "web", time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || e.offered("web") {
+		t.Fatalf("after the Pod ended: %+v, offered %v, error %v", pl.Status, e.offered("web"), err)
+	}
+}
+
+func TestUnansweredEvictionIsRepeated(t *testing.T) {
+	for _, unanswered := range []error{errors.New("connection reset"), apierrors.NewServiceUnavailable("try again")} {
+		e := newEvictionEnv(t, movePlacement("move", "move-1", "old", "web"), oldPod("old", "web", time.Hour))
+		e.refuse = unanswered
+		if pl, err := e.reconcile("move"); err == nil || pl.Status.Phase != "EvictingOldPod" {
+			t.Fatalf("%v: phase %q, error %v", unanswered, pl.Status.Phase, err)
+		}
+		e.refuse = nil
+		if _, err := e.reconcile("move"); err != nil || len(e.evicted) != 1 {
+			t.Fatalf("%v: %d evictions, error %v", unanswered, len(e.evicted), err)
+		}
+	}
+}
+
 func TestDuplicateReqIDEvictsOnce(t *testing.T) {
 	first, second := movePlacement("b", "same", "old-b", "b"), movePlacement("a", "same", "old-a", "a")
 	second.CreationTimestamp = metav1.NewTime(placed.Add(time.Second))
@@ -171,10 +201,9 @@ func TestDuplicateReqIDEvictsOnce(t *testing.T) {
 	}
 }
 
-// A failed placement is checked again once the old Pod is gone. By then a newer
-// placement may have taken over its ReqID.
+// A newer placement may have taken over the ReqID of a failed one.
 func TestFailedPlacementGivesWayToANewerOne(t *testing.T) {
-	first, second := movePlacement("a", "same", "gone", "a"), movePlacement("b", "same", "", "b")
+	first, second := movePlacement("a", "same", "", "a"), movePlacement("b", "same", "", "b")
 	first.Status.Phase = "Failed"
 	second.CreationTimestamp = metav1.NewTime(placed.Add(time.Second))
 	e := newEvictionEnv(t, first, second)
