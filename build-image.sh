@@ -6,7 +6,7 @@
 #   ./build-image.sh [options]
 #
 # Options:
-#   -t, --tag <tag>          Image tag (default: v<appVersion> from chart/Chart.yaml)
+#   -t, --tag <tag>          Image tag (default: dev)
 #   -r, --registry <url>     Image registry URL (optional)
 #   -p, --platform <arch>    Target platform (linux/amd64, linux/arm64, or all)
 #   -v, --version <ver>      Version number (for ldflags)
@@ -30,8 +30,7 @@ set -e
 # Defaults
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${SCRIPT_DIR}"
-# The chart appVersion, which is also the image tag the chart deploys
-TAG="v$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' "${SCRIPT_DIR}/chart/Chart.yaml")"
+TAG="dev"
 REGISTRY=""
 PLATFORM="linux/amd64"
 VERSION=""

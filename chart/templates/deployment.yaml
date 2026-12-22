@@ -17,8 +17,12 @@ spec:
   {{- end }}
   replicas: {{ kindIs "invalid" .Values.replicaCount | ternary 1 .Values.replicaCount }}
   # A second Pod would get admission requests without knowing the placements.
+  # Recreate would do too, but Helm 4 cannot change 0.0.3 to it.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       {{- include "gpu-descheduler-webhook.selectorLabels" . | nindent 6 }}

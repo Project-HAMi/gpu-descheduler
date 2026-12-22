@@ -12,7 +12,7 @@ The descheduler moves GPU Pods on [HAMi](https://github.com/Project-HAMi/HAMi) c
 
 | Component | Version |
 |-----------|---------|
-| HAMi | v2.10.0 or later. Tested with v2.10.0 and v2.11.0. |
+| HAMi | v2.10.0 or later. Tested with v2.10.0 and v2.11.1. |
 | Kubernetes | v1.24 or later. v0.0.3 is tested with v1.33, earlier releases with v1.24 and v1.36. |
 | Helm | v3.8 or later |
 
@@ -138,7 +138,7 @@ The freed capacity is not reserved. Another Pod can take it before the replaceme
 
 ### Expiry
 
-With `ttlSeconds` a placement fails with the reason `Expired` when no Pod used it that long after its creation. If its Pod exists but could not be scheduled by then, the descheduler removes the GPU pin it set, so the Pod can run on any GPU. The placement stays as a record.
+Needs a version after 0.0.3. With `ttlSeconds` a placement fails with the reason `Expired` when no Pod used it that long after its creation. If its Pod exists but could not be scheduled by then, the descheduler removes the GPU pin it set, so the Pod can run on any GPU. The placement stays as a record.
 
 ### Phases
 
@@ -151,6 +151,8 @@ With `ttlSeconds` a placement fails with the reason `Expired` when no Pod used i
 | `Failed` | Something went wrong, for example the Pod got another GPU. See `message`. |
 
 ## Auto-defrag (dry run)
+
+Needs a version after 0.0.3.
 
 A Pod can stay Pending although enough GPU memory is free, because no single GPU has room for it. With `defrag.mode=DryRun` the descheduler looks for such Pods every minute and reports which Pods it would restart on another GPU of the same node. It moves nothing.
 
