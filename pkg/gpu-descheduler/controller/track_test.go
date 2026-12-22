@@ -11,8 +11,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"gpu-descheduler/pkg/gpu-descheduler/cache"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+
+	"gpu-descheduler/pkg/gpu-descheduler/cache"
 )
 
 // use admits a Pod to the placement of the app. It returns the Pod, which the
@@ -222,7 +225,11 @@ func TestPlacementOfARefusedPodIsOfferedAgain(t *testing.T) {
 		if len(cache.PlacementsForPod(podWithLabels("retry", map[string]string{"app": "web"}))) != 0 {
 			t.Fatal("offered while the first Pod may still appear")
 		}
-		time.Sleep(61 * time.Second)
+		time.Sleep(61 * time.Second) // the watch can lag behind the API server
+		if len(cache.PlacementsForPod(podWithLabels("retry", map[string]string{"app": "web"}))) != 0 {
+			t.Fatal("offered right after the request timeout")
+		}
+		time.Sleep(30 * time.Second)
 		pl, err := e.reconcile("move")
 		if err != nil {
 			t.Fatal(err)
@@ -283,4 +290,59 @@ func TestReadyOnlyWhenPlacementsAreOffered(t *testing.T) {
 			t.Fatalf("not ready although the placement cannot be offered: %v", err)
 		}
 	})
+}
+
+// A copy made with kubectl carries the reference of the Pod the placement was for.
+func TestCopyOfThePodIsNotTracked(t *testing.T) {
+	ctx := context.Background()
+	e := newEvictionEnv(t, movePlacement("move", "move-1", "", "web"))
+	if _, err := e.reconcile("move"); err != nil {
+		t.Fatal(err)
+	}
+	pod := e.use("new", "web")
+	duplicate := run(pod.DeepCopy())
+	duplicate.Name = "a-copy"
+	if err := e.client.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.reconcile("move"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.client.Create(ctx, duplicate); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Matched" || pl.Status.MatchedPodName != "new" {
+		t.Fatalf("status %+v, error %v", pl.Status, err)
+	}
+	if err := e.client.Delete(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || pl.Status.MatchedPodName != "new" {
+		t.Fatalf("status %+v, error %v", pl.Status, err)
+	}
+}
+
+func TestPodWakesItsPlacement(t *testing.T) {
+	pod := podWithLabels("new", nil)
+	if got := (&PlacementReconciler{}).findPlacementsForPod(t.Context(), pod); len(got) != 0 {
+		t.Fatalf("a Pod without a placement wakes %v", got)
+	}
+	pod.Annotations = map[string]string{cache.PlacementRefAnnotation: "move/uid"}
+	if got := (&PlacementReconciler{}).findPlacementsForPod(t.Context(), pod); len(got) != 1 || got[0].String() != "default/move" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDeletedPlacementIsNotOffered(t *testing.T) {
+	pl := movePlacement("move", "move-1", "", "web")
+	e := newEvictionEnv(t, pl)
+	if _, err := e.reconcile("move"); err != nil || !e.offered("web") {
+		t.Fatalf("offered %v, error %v", e.offered("web"), err)
+	}
+	if err := e.client.Delete(context.Background(), pl); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pl)}); err != nil || e.offered("web") {
+		t.Fatalf("offered %v, error %v", e.offered("web"), err)
+	}
 }

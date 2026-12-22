@@ -2,11 +2,13 @@ package main
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"os"
 	"testing"
 
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 func TestWebhookReadyCheck(t *testing.T) {
@@ -48,4 +50,18 @@ func TestPodNamespace(t *testing.T) {
 	if _, err := podNamespace(); err == nil {
 		t.Fatal("no error without POD_NAMESPACE and service account")
 	}
+}
+
+// Zero would read as no blocked Pods while auto-defrag is off.
+func TestBlockedPodsIsNaNWithoutARun(t *testing.T) {
+	families, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if f.GetName() == "hami_descheduler_defrag_blocked_pods" && math.IsNaN(f.GetMetric()[0].GetGauge().GetValue()) {
+			return
+		}
+	}
+	t.Error("the metric is missing or a number")
 }
