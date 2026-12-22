@@ -138,7 +138,7 @@ Pod 保留自己的终止宽限期。比 placement 更新的 Pod 不会被驱逐
 
 被驱逐的 Job Pod 会计入 Job 的 `backoffLimit`，除非 Job 的 `podFailurePolicy` 忽略 `DisruptionTarget` 条件。
 
-释放出来的容量不会预留。新 Pod 调度之前，别的 Pod 可能先占用。见 [#10](https://github.com/Project-HAMi/gpu-descheduler/issues/10)。HAMi 调度器中的容量预留计划在 [Project-HAMi/HAMi#3541](https://github.com/Project-HAMi/HAMi/issues/3541) 中实现。
+在 HAMi chart 中设置 `scheduler.gpuReservations.enabled=true` 后，控制器在驱逐 Pod 之前先让 HAMi 为新 Pod 预留目标 GPU，HAMi 无法预留时不驱逐。预留是一个 `GPUReservation`，在新 Pod 运行、放置失败或超过 `ttlSeconds` 的两倍（最多一小时）后结束。只有使用该 placement 的 Pod 才能使用预留，webhook 会给这个 Pod 加上标签 `hami.placement.com/placement-uid`。以下情况不预留：MIG、MPS、其他厂商的 GPU、`podSelector` 与被驱逐的 Pod 不匹配，或放置中的 GPU 数量与 Pod 使用的数量不同。没有预留时，新 Pod 调度之前，别的 Pod 可能先占用目标 GPU。
 
 ### 权限
 
@@ -185,7 +185,7 @@ curl -s localhost:8083/api/v1/defrag/plans
 
 设置 `defrag.mode=Execute` 后，descheduler 还会重启这些 Pod。它为一个 Pod 创建 `HamiPodPlacement`，等替代 Pod 在新 GPU 上运行后重新规划，因此包含多次移动的计划在每次移动前都会重新检查。被移动的 Pod 会收到 `Descheduled` 事件。
 
-腾出的 GPU 不会被预留，其他 Pod 可能在被阻塞的 Pod 之前占用它。HAMi 默认的 `spread` 策略会增加这种可能，`binpack` 则会降低。可以用注解 `hami.io/gpu-scheduler-policy: binpack` 为单个 Pod 设置，或在 HAMi chart 中用 `scheduler.defaultSchedulerPolicy.gpuSchedulerPolicy=binpack` 为整个集群设置。如果移动失败，或者移动 `maxMovesPerPlan` 次后 Pod 仍被阻塞，被阻塞的 Pod 会收到 `DefragAborted` 事件，在 `cooldown` 过去之前不再为它移动 Pod。Pod 不会被移回原处。
+在 HAMi chart 中设置 `scheduler.gpuReservations.enabled=true` 后，从第一次驱逐之前起，腾出的 GPU 就为被阻塞的 Pod 预留，HAMi 无法预留时不移动任何 Pod。否则，其他 Pod 可能在被阻塞的 Pod 之前占用它。HAMi 默认的 `spread` 策略会增加这种可能，`binpack` 则会降低。可以用注解 `hami.io/gpu-scheduler-policy: binpack` 为单个 Pod 设置，或在 HAMi chart 中用 `scheduler.defaultSchedulerPolicy.gpuSchedulerPolicy=binpack` 为整个集群设置。如果移动失败，或者移动 `maxMovesPerPlan` 次后 Pod 仍被阻塞，被阻塞的 Pod 会收到 `DefragAborted` 事件，在 `cooldown` 过去之前不再为它移动 Pod。Pod 不会被移回原处。
 
 要停止，请把模式设为 `Disabled`。正在进行的移动仍会完成或过期。请在那之后再删除 placement，因为当替代 Pod 放不下时，descheduler 需要它来移除 GPU 绑定：
 

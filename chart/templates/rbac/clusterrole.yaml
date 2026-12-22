@@ -18,6 +18,10 @@ rules:
 - apiGroups: [""]
   resources: ["pods/eviction"]
   verbs: ["create"]
+# Capacity HAMi holds for a move, when its scheduler.gpuReservations is enabled
+- apiGroups: ["hami.io"]
+  resources: ["gpureservations"]
+  verbs: ["get","list","create","delete"]
 # Events on evicted and blocked Pods
 - apiGroups: ["events.k8s.io"]
   resources: ["events"]

@@ -154,6 +154,11 @@ func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error 
 	if hami.SchedulerName != cache.SchedulerName {
 		return fmt.Errorf("HAMi's scheduler is named %s, placements work with %s only", hami.SchedulerName, cache.SchedulerName)
 	}
+	if r.Config.Mode == ModeExecute && hami.Reservations {
+		if err := r.dropReservations(ctx, history); err != nil {
+			return err
+		}
+	}
 	s, err := snapshot.Build(ctx, r.Client, hami.Device)
 	if err != nil {
 		return err
@@ -226,7 +231,7 @@ func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error 
 	if r.Config.Mode != ModeExecute {
 		return nil
 	}
-	return r.move(ctx, s, plans, report.Plans, history)
+	return r.move(ctx, s, plans, report.Plans, history, hami.Reservations)
 }
 
 // eligible collects what eligibility.Check needs to know about a Pod.

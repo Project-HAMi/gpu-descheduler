@@ -65,6 +65,9 @@ func admit(ctx context.Context, t *testing.T, annotations map[string]string, nod
 	}
 	got := maps.Clone(annotations)
 	for _, op := range patch {
+		if strings.HasPrefix(op.Path, "/metadata/labels") {
+			continue
+		}
 		if value, ok := op.Value.(string); ok {
 			got[strings.ReplaceAll(strings.TrimPrefix(op.Path, "/metadata/annotations/"), "~1", "/")] = value
 			continue
@@ -91,6 +94,24 @@ func TestSecondCallForAPodTakesNoOtherPlacement(t *testing.T) {
 	}
 	if next, _ := admit(t.Context(), t, nil); next[cache.PlacementRefAnnotation] != "b/uid-b" {
 		t.Fatalf("the next Pod got %v", next)
+	}
+}
+
+// HAMi keeps the reserved GPU for the Pod with this label.
+func TestPlacedPodGetsTheUIDOfThePlacementAsLabel(t *testing.T) {
+	for labels, want := range map[string]string{
+		`{}`:          `{"op":"add","path":"/metadata/labels","value":{"hami.placement.com/placement-uid":"uid-a"}}`,
+		`{"app":"x"}`: `{"op":"add","path":"/metadata/labels/hami.placement.com~1placement-uid","value":"uid-a"}`,
+	} {
+		t.Run(labels, func(t *testing.T) {
+			offer(t, "a")
+			raw := []byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"namespace":"default","labels":` + labels + `},"spec":{"schedulerName":"hami-scheduler"}}`)
+			m := newMutator()
+			resp := m.Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw}}})
+			if !strings.Contains(string(resp.Patch), want) {
+				t.Fatalf("patch %s", resp.Patch)
+			}
+		})
 	}
 }
 

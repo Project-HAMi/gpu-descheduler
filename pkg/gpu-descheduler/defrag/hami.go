@@ -22,6 +22,8 @@ type HAMi struct {
 	SchedulerName string
 	GPUPolicy     string
 	NodeSelector  map[string]string
+	// Reservations tells whether HAMi holds GPUReservations.
+	Reservations bool
 }
 
 // ReadHAMi reads the ConfigMap <service>-device of HAMi's chart and the flags of
@@ -77,6 +79,7 @@ func (h *HAMi) parseFlags(args []string) error {
 	flags.StringVar(&h.SchedulerName, "scheduler-name", "hami-scheduler", "")
 	flags.StringVar(&h.GPUPolicy, "gpu-scheduler-policy", "spread", "")
 	flags.StringToStringVar(&h.NodeSelector, "node-label-selector", nil, "")
+	flags.BoolVar(&h.Reservations, "gpu-reservations", false, "")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("read the flags of HAMi's scheduler: %w", err)
 	}
