@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "defrag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespaceSelector", "podSelector"],
+      "properties": {
+        "mode": {"type": "string"},
+        "interval": {"allOf": [{"$ref": "#/definitions/duration"}, {"not": {"pattern": "^\\+?[0.nuµμmsh]+$"}}]},
+        "minPending": {"$ref": "#/definitions/duration"},
+        "maxMovesPerPlan": {"type": "integer", "minimum": 1, "maximum": 3},
+        "namespaceSelector": {"type": "object"},
+        "podSelector": {"type": "object", "minProperties": 1},
+        "minPodAge": {"$ref": "#/definitions/duration"},
+        "cooldown": {"$ref": "#/definitions/duration"}
+      }
+    }
+  },
+  "definitions": {
+    "duration": {"type": "string", "pattern": "^\\+?(0|(([0-9]+\\.?[0-9]*|\\.[0-9]+)(ns|[uµμ]s|ms|s|m|h))+)$"}
+  }
+}

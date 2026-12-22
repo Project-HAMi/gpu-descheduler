@@ -21,6 +21,19 @@ echo "GPU Descheduler Webhook Uninstall Tool"
 echo "=============================================="
 echo ""
 
+# The CRD is shared by the whole cluster. Deleting it deletes every placement.
+CRD=hamipodplacements.scheduling.hami.placement.com
+OWNER=$(kubectl get crd "$CRD" --ignore-not-found \
+    -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-namespace}/{.metadata.annotations.meta\.helm\.sh/release-name}')
+case "$OWNER" in
+"" | / | "$NAMESPACE/$RELEASE") ;;
+*)
+    echo "The CRD belongs to the release ${OWNER#*/} in namespace ${OWNER%/*}. Nothing was deleted. Run:"
+    echo "   NAMESPACE=${OWNER%/*} RELEASE=${OWNER#*/} $0"
+    exit 1
+    ;;
+esac
+
 # Step 1: Uninstall Helm Release
 echo "Step 1: Uninstalling Helm Release..."
 if helm status "$RELEASE" -n "$NAMESPACE" >/dev/null 2>&1; then
@@ -40,8 +53,8 @@ kubectl delete secret -n "$NAMESPACE" --ignore-not-found \
 # Step 3: Delete CRD
 echo ""
 echo "Step 3: Deleting CRD..."
-if kubectl get crd hamipodplacements.scheduling.hami.placement.com >/dev/null 2>&1; then
-    kubectl delete crd hamipodplacements.scheduling.hami.placement.com
+if kubectl get crd "$CRD" >/dev/null 2>&1; then
+    kubectl delete crd "$CRD"
     echo "   CRD deleted"
 else
     echo "   CRD not found (skipped)"
@@ -117,8 +130,7 @@ echo "=============================================="
 if [ $EXIT_CODE -eq 0 ]; then
     echo "Uninstall complete! Environment is clean"
     echo ""
-    echo "You can now reinstall, for example:"
-    echo "   helm install $RELEASE ./chart -n $NAMESPACE"
+    echo "The README explains how to install it again."
 else
     echo "Uninstall complete, but some resources remain"
     echo ""

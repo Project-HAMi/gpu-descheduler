@@ -17,9 +17,8 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
-# If Harbor requires auth, uncomment and configure:
-# imagePullSecrets:
-#   - name: harbor-credentials
+# Secrets for a registry that requires auth: [{name: harbor-credentials}]
+imagePullSecrets: []
 
 # ============================================================
 # Replicas
@@ -106,5 +105,4 @@ webhook:
 # ============================================================
 # Other Config
 # ============================================================
-imagePullSecrets: []
 fullnameOverride: ""

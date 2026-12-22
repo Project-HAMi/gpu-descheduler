@@ -12,7 +12,7 @@ descheduler 用来在 [HAMi](https://github.com/Project-HAMi/HAMi) 集群里迁�
 
 | 组件 | 版本 |
 |------|------|
-| HAMi | v2.10.0 及以上。已在 v2.10.0 和 v2.11.0 上测试。 |
+| HAMi | v2.10.0 及以上。已在 v2.10.0 和 v2.11.1 上测试。 |
 | Kubernetes | v1.24 及以上。v0.0.3 已在 v1.33 上测试，之前的版本已在 v1.24 和 v1.36 上测试。 |
 | Helm | v3.8 及以上 |
 
@@ -138,7 +138,7 @@ Pod 保留自己的终止宽限期。比 placement 更新的 Pod 不会被驱逐
 
 ### 过期
 
-设置 `ttlSeconds` 后，如果创建后这么久还没有 Pod 使用 placement，它会失败，原因是 `Expired`。如果它的 Pod 已存在但到时仍无法调度，descheduler 会移除它设置的 GPU 绑定，让 Pod 可以在任意 GPU 上运行。placement 会作为记录保留。
+需要 0.0.3 之后的版本。设置 `ttlSeconds` 后，如果创建后这么久还没有 Pod 使用 placement，它会失败，原因是 `Expired`。如果它的 Pod 已存在但到时仍无法调度，descheduler 会移除它设置的 GPU 绑定，让 Pod 可以在任意 GPU 上运行。placement 会作为记录保留。
 
 ### 阶段
 
@@ -152,10 +152,12 @@ Pod 保留自己的终止宽限期。比 placement 更新的 Pod 不会被驱逐
 
 ## 自动碎片整理（dry run）
 
+需要 0.0.3 之后的版本。
+
 GPU 显存总量够用时，Pod 仍可能一直 Pending，因为没有一张 GPU 单独放得下它。设置 `defrag.mode=DryRun` 后，descheduler 每分钟查找这样的 Pod，并报告它会把哪些 Pod 重启到同一节点的其他 GPU 上。它不会移动任何 Pod。
 
 ```bash
-helm upgrade <release> <chart> --reset-then-reuse-values --set defrag.mode=DryRun   # Helm 3.14 or later
+helm upgrade <release> <chart> --reset-then-reuse-values --set defrag.mode=DryRun   # Helm 3.14 及以上
 kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/defrag/plans
 ```

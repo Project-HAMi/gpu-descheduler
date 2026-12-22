@@ -11,7 +11,7 @@ tests:
     asserts:
       - equal:
           path: spec.strategy
-          value: {type: Recreate}
+          value: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
   - it: can be scaled to zero
     set:
       replicaCount: 0
@@ -55,3 +55,54 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "the defrag defaults are missing"
+  - it: refuses defrag values the binary exits on
+    set:
+      defrag:
+        mode: DryRun
+        maxMovesPerPlan: 9
+    asserts:
+      - failedTemplate:
+          errorPattern: "maxMovesPerPlan"
+  - it: accepts every duration the binary accepts
+    set:
+      defrag:
+        interval: 1m0s
+        minPending: 1500ms
+        cooldown: 0.5s
+        minPodAge: "0"
+    asserts:
+      - notFailedTemplate: {}
+  - it: refuses a defrag interval of zero
+    set:
+      defrag:
+        interval: 0m0s
+    asserts:
+      - failedTemplate:
+          errorPattern: "interval"
+  - it: refuses a defrag interval without a unit
+    set:
+      defrag:
+        mode: DryRun
+        interval: 5
+    asserts:
+      - failedTemplate:
+          errorPattern: "interval"
+  - it: refuses defrag without a podSelector
+    set:
+      defrag:
+        mode: DryRun
+        podSelector: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "podSelector"
+  - it: takes other opt-in labels
+    set:
+      defrag:
+        mode: DryRun
+        podSelector:
+          matchLabels: null
+          matchExpressions: [{key: team, operator: Exists}]
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[-1]
+          pattern: '"podSelector":\{"matchExpressions"'
