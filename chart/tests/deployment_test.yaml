@@ -12,6 +12,29 @@ tests:
       - equal:
           path: spec.strategy
           value: {type: Recreate}
+  - it: can be scaled to zero
+    set:
+      replicaCount: 0
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 0
+  - it: refuses the image of 0.0.3, which --reuse-values keeps
+    set:
+      image.tag: v0.0.3
+    asserts:
+      - failedTemplate:
+          errorPattern: "image.tag v0.0.3 is older than this chart"
+  - it: probes the port the binary listens on
+    set:
+      probePort: 9000
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.port
+          value: 8081
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.port
+          value: 8081
   - it: refuses more than one replica
     set:
       replicaCount: 2

@@ -25,6 +25,9 @@ release: {{ .Release.Name }}
 {{- define "gpu-descheduler-webhook.image" -}}
 {{- $repo := .Values.image.repository | default "projecthami/gpu-descheduler-webhook" -}}
 {{- $tag := .Values.image.tag | default (printf "v%s" (trimPrefix "v" .Chart.AppVersion)) -}}
+{{- if regexMatch "^v?0\\.0\\.[1-3]$" (.Values.image.tag | default "" | toString) -}}
+{{- fail (printf "image.tag %s is older than this chart and does not know its flags, upgrade with --reset-then-reuse-values --set image.tag=" $tag) -}}
+{{- end -}}
 {{- if .Values.image.registry -}}
 {{ .Values.image.registry }}/{{ $repo }}:{{ $tag }}
 {{- else -}}

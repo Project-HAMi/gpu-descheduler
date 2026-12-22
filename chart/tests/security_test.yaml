@@ -2,6 +2,7 @@ suite: Security settings
 templates:
   - deployment.yaml
   - rbac/clusterrole.yaml
+  - rbac/leader-election.yaml
 tests:
   - it: hardens the webhook Pod
     template: deployment.yaml
@@ -31,6 +32,37 @@ tests:
       - equal:
           path: rules[2].verbs
           value: ["get", "list", "watch"]
+
+  - it: only reads placements and reports their status
+    template: rbac/clusterrole.yaml
+    asserts:
+      - equal:
+          path: rules[0].verbs
+          value: ["get", "list", "watch"]
+      - equal:
+          path: rules[1].verbs
+          value: ["update"]
+
+  - it: keeps leader election in its own namespace
+    release:
+      namespace: hami
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            resources: ["leases"]
+          any: true
+        template: rbac/clusterrole.yaml
+      - equal:
+          path: metadata.namespace
+          value: hami
+        template: rbac/leader-election.yaml
+        documentIndex: 0
+      - equal:
+          path: rules[0].resources
+          value: ["leases"]
+        template: rbac/leader-election.yaml
+        documentIndex: 0
 
   - it: lets the snapshot read Nodes and ResourceQuotas
     template: rbac/clusterrole.yaml

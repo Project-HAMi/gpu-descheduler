@@ -39,11 +39,15 @@ cosign verify-blob gpu-descheduler-webhook-<version>-chart.tgz \
   --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISSUER"
 ```
 
-Install from source:
+Install from source. The chart needs an image built from the same source, the last release does not know its new flags:
 
 ```bash
-helm install gpu-descheduler ./chart --namespace kube-system --create-namespace
+./build-image.sh -t dev -r <registry> --push
+helm install gpu-descheduler ./chart --namespace kube-system --create-namespace \
+  --set image.registry=<registry> --set image.tag=dev
 ```
+
+Upgrade with `--reset-then-reuse-values` (Helm 3.14 or later). If you set `image.tag` before, add `--set image.tag=` to get the image of the new chart. With `--reuse-values` Helm keeps the image tag of 0.0.3 and leaves out new defaults.
 
 Everything goes into the namespace you pass with `--namespace`. The chart runs one replica and refuses more, because the webhook matches placements from the leader's memory.
 
@@ -55,11 +59,13 @@ Check that it runs:
 kubectl get pods -n kube-system -l app=gpu-descheduler-webhook
 ```
 
-To remove it, including the CRD and the TLS Secret:
+To remove it, including the TLS Secret:
 
 ```bash
-NAMESPACE=kube-system ./chart/uninstall-gpu-descheduler.sh
+NAMESPACE=kube-system RELEASE=gpu-descheduler ./chart/uninstall-gpu-descheduler.sh
 ```
+
+The CRD belongs to the release, so `helm uninstall` also deletes it and every placement.
 
 0.0.2 kept its state in `/etc/crdplacement` on the node it ran on. Later versions keep it in the placement status, so you can delete that directory after upgrading.
 
@@ -84,7 +90,7 @@ The descheduler reads GPU usage from the HAMi scheduler metrics. It finds them t
 
 ## Usage
 
-The CRD is in `chart/templates/crd/hamipodplacement.yaml`. The chart installs it. To install it alone:
+The CRD is in `chart/templates/crd/hamipodplacement.yaml`. The chart installs it. To use the CRD without the chart, apply it yourself. Helm refuses to install over a CRD it did not create:
 
 ```bash
 kubectl apply -f chart/templates/crd/hamipodplacement.yaml

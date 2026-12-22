@@ -15,7 +15,7 @@ spec:
   {{- if gt (int (.Values.replicaCount | default 1)) 1 }}
   {{- fail "replicaCount must be 1: placements are matched in the leader's memory, so a second replica would admit Pods without them" }}
   {{- end }}
-  replicas: {{ .Values.replicaCount | default 1 }}
+  replicas: {{ kindIs "invalid" .Values.replicaCount | ternary 1 .Values.replicaCount }}
   # A second Pod would get admission requests without knowing the placements.
   strategy:
     type: Recreate
@@ -83,13 +83,13 @@ spec:
           livenessProbe:
             httpGet:
               path: /healthz
-              port: {{ .Values.probePort | default 8081 }}
+              port: 8081
             initialDelaySeconds: 3
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /readyz
-              port: {{ .Values.probePort | default 8081 }}
+              port: 8081
             initialDelaySeconds: 3
             periodSeconds: 5
           resources:

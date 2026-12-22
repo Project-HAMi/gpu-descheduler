@@ -30,11 +30,9 @@ jobs:
       - name: Compute metadata
         id: meta
         run: |
-          FULL_TAG="${GITHUB_REF#refs/tags/}"    # v1.0.0
           VERSION="${GITHUB_REF#refs/tags/v}"     # 1.0.0
           {
             echo "version=${VERSION}"
-            echo "full_tag=${FULL_TAG}"
             echo "chart_version=${VERSION}-chart"
           } >> "$GITHUB_OUTPUT"
 
@@ -47,14 +45,12 @@ jobs:
       - name: Package and push chart
         env:
           VERSION: ${{ steps.meta.outputs.version }}
-          FULL_TAG: ${{ steps.meta.outputs.full_tag }}
           CHART_VERSION: ${{ steps.meta.outputs.chart_version }}
         run: |
           CHART_DIR="chart"
 
           sed -i "s/^version:.*/version: ${CHART_VERSION}/" "${CHART_DIR}/Chart.yaml"
           sed -i "s/^appVersion:.*/appVersion: \"${VERSION}\"/" "${CHART_DIR}/Chart.yaml"
-          sed -i "s/^  tag:.*/  tag: ${FULL_TAG}/" "${CHART_DIR}/values.yaml"
 
           helm package "${CHART_DIR}" --version "${CHART_VERSION}"
 
@@ -94,9 +90,13 @@ jobs:
         run: |
           FULL_TAG="${GITHUB_REF#refs/tags/}"    # v1.0.0
           REPO="docker.io/projecthami/gpu-descheduler-webhook"
+          TAGS="${REPO}:${FULL_TAG}"
+          if [[ "${FULL_TAG}" != *-rc* ]]; then
+            TAGS+=",${REPO}:latest"
+          fi
           {
             echo "repo=${REPO}"
-            echo "tags=${REPO}:${FULL_TAG},${REPO}:latest"
+            echo "tags=${TAGS}"
             echo "version=${FULL_TAG}"
             echo "revision=${GITHUB_SHA::7}"
             echo "build_date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"

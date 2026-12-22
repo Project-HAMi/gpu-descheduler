@@ -1,6 +1,6 @@
 module gpu-descheduler
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/Project-HAMi/HAMi v0.0.0-20261201103236-1204f6fcfcc7

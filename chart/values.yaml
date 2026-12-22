@@ -73,7 +73,6 @@ resources:
 # Port Config
 # ============================================================
 webhookPort: 8443       # Webhook HTTPS port (must match --port arg)
-probePort: 8081         # Health check port
 
 # ============================================================
 # Pod Scheduling
@@ -99,6 +98,8 @@ certManager:
 # Webhook Admission Policy
 # ============================================================
 webhook:
+  # With Fail nobody can create a Pod in the cluster while the descheduler is
+  # down, not even HAMi or a node agent.
   failurePolicy: Ignore      # Ignore (allow Pod creation on error) or Fail (reject on error)
   reinvocationPolicy: IfNeeded
 
@@ -106,5 +107,4 @@ webhook:
 # Other Config
 # ============================================================
 imagePullSecrets: []
-nameOverride: ""
 fullnameOverride: ""
