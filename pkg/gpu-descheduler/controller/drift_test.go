@@ -40,7 +40,7 @@ func TestEditingConsumedPlacementFails(t *testing.T) {
 	pc.AddOrUpdate(pl)
 	t.Cleanup(func() {
 		pc.Delete(pl.Namespace, pl.Name)
-		cache.UnmarkReqIDConsumed(pl.Spec.ReqID)
+		cache.UnmarkReqIDConsumed(pl.Namespace, pl.Spec.ReqID)
 	})
 	pod := podWithLabels("edited-pod", map[string]string{"app": "edited"})
 	if _, ok := cache.FindPlacementForPod(pod); !ok {
@@ -73,9 +73,9 @@ func TestEditingConsumedPlacementFails(t *testing.T) {
 
 func TestConsumedPhaseUpdateIsKept(t *testing.T) {
 	cache.MarkReqIDConsumed("phase-req", "default", "p", "default", "pod", "Observing")
-	t.Cleanup(func() { cache.UnmarkReqIDConsumed("phase-req") })
+	t.Cleanup(func() { cache.UnmarkReqIDConsumed("default", "phase-req") })
 	cache.MarkReqIDConsumed("phase-req", "default", "p", "default", "pod", "Matched")
-	if info, _ := cache.GetReqIDConsumptionInfo("phase-req"); info.Phase != "Matched" {
+	if info, _ := cache.GetReqIDConsumptionInfo("default", "phase-req"); info.Phase != "Matched" {
 		t.Fatalf("phase %q, want Matched", info.Phase)
 	}
 }

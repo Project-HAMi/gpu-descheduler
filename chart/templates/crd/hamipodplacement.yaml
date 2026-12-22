@@ -39,7 +39,8 @@ spec:
                 reqID:
                   type: string
                   minLength: 5
-                  description: "Request ID cannot be empty"
+                  maxLength: 253
+                  description: "Used once per namespace"
                 podSelector:
                   type: object
                   minProperties: 1
@@ -83,10 +84,12 @@ spec:
                 gpuDevices:
                   type: array
                   minItems: 1
+                  maxItems: 64
                   items:
                     type: string
+                    maxLength: 16
                     pattern: "^gpu-[0-9]+(/([1-9][0-9]?|100))?$"
-                    description: "GPU device specification in format 'gpu-<index>' or 'gpu-<index>/<core-percentage>' (e.g., gpu-0, gpu-1/70)"
+                    description: "GPU device specification in format 'gpu-<index>' or 'gpu-<index>/<core-percentage>' (e.g., gpu-0, gpu-1/70). The percentage has no effect"
                 evictPod:
                   type: string
                   description: "Pod in the same namespace to evict first. If the eviction is refused, the placement fails and the eviction is not retried"
@@ -107,7 +110,7 @@ spec:
                   description: "Expired when ttlSeconds passed"
                 assignmentDetails:
                   type: array
-                  description: "Records each scheduled Pod and its assigned GPU"
+                  description: "Not used"
                   items:
                     type: object
                     properties:

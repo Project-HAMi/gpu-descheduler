@@ -44,7 +44,7 @@ func run(pod *corev1.Pod) *corev1.Pod {
 func restart() {
 	cache.GetGlobalCache().Clear()
 	for _, info := range cache.ListAllConsumedReqIDs() {
-		cache.UnmarkReqIDConsumed(info.ReqID)
+		cache.UnmarkReqIDConsumed(info.PlacementNS, info.ReqID)
 	}
 }
 

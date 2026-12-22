@@ -1,0 +1,12 @@
+suite: CRD
+templates:
+  - crd/hamipodplacement.yaml
+tests:
+  - it: bounds what a tenant can store, the webhook keeps it in memory
+    asserts:
+      - equal:
+          path: spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.reqID.maxLength
+          value: 253
+      - equal:
+          path: spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.gpuDevices.maxItems
+          value: 64

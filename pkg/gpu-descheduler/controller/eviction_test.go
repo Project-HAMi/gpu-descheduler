@@ -70,7 +70,7 @@ func newEvictionEnv(t *testing.T, objs ...client.Object) *evictionEnv {
 	t.Cleanup(func() {
 		cache.GetGlobalCache().Clear()
 		for _, info := range cache.ListAllConsumedReqIDs() {
-			cache.UnmarkReqIDConsumed(info.ReqID)
+			cache.UnmarkReqIDConsumed(info.PlacementNS, info.ReqID)
 		}
 	})
 	return e
@@ -314,5 +314,22 @@ func TestEvictionFollowsHAMisRules(t *testing.T) {
 				t.Fatalf("status %+v, %d evictions, error %v", pl.Status, len(e.evicted), err)
 			}
 		})
+	}
+}
+
+// Another tenant must not use up a ReqID, not even with a Pod that claims it did.
+func TestReqIDOfAnotherNamespace(t *testing.T) {
+	victim, other := movePlacement("move", "move-1", "", "web"), movePlacement("x", "move-1", "", "web")
+	other.Namespace, other.CreationTimestamp = "other", metav1.NewTime(placed.Add(-time.Hour))
+	forged := podWithLabels("forged", nil)
+	forged.Namespace, forged.Annotations = "other", map[string]string{cache.PlacementRefAnnotation: cache.PlacementRef(other)}
+	e := newEvictionEnv(t, victim, other, forged)
+	for range 2 {
+		if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Pending" || !e.offered("web") {
+			t.Fatalf("status %+v, offered %v, error %v", pl.Status, e.offered("web"), err)
+		}
+		if _, err := e.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(other)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

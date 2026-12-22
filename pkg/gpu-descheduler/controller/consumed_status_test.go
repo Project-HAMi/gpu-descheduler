@@ -55,7 +55,7 @@ func TestConsumedPlacementIsNotOfferedAgainWithoutRecord(t *testing.T) {
 				},
 				Status: status,
 			}
-			t.Cleanup(func() { cache.UnmarkReqIDConsumed("rearm-req") })
+			t.Cleanup(func() { cache.UnmarkReqIDConsumed("default", "rearm-req") })
 			c, pc := reconcileTwice(t, pl)
 
 			var got placementv1.HamiPodPlacement
@@ -68,7 +68,7 @@ func TestConsumedPlacementIsNotOfferedAgainWithoutRecord(t *testing.T) {
 			if n := len(pc.FindMatchingPlacements("default", map[string]string{"app": "rearm"})); n != 0 {
 				t.Fatalf("placement is matchable again (%d matches)", n)
 			}
-			if !cache.IsReqIDConsumed("rearm-req") {
+			if !cache.IsReqIDConsumed("default", "rearm-req") {
 				t.Fatal("consumed record was not rebuilt from the status")
 			}
 		})

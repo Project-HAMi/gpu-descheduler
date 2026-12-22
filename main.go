@@ -285,10 +285,10 @@ func main() {
 		apiMux.Handle("/api/v1/defrag/plans", runner)
 	}
 
-	apiServer := newAPIServer(":8083", apiMux)
+	apiServer := newAPIServer(apiAddr, apiMux)
 
 	go func() {
-		setupLog.Info("Starting API server (cluster-info + placements)", "addr", ":8083")
+		setupLog.Info("Starting API server (cluster-info + placements)", "addr", apiAddr)
 		if err := apiServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("API server error: %v", err)
 		}

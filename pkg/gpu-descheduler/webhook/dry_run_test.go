@@ -24,7 +24,7 @@ func TestDryRunLeavesPlacementForRealCreate(t *testing.T) {
 	active.AddOrUpdate(pl)
 	t.Cleanup(func() {
 		active.Delete(pl.Namespace, pl.Name)
-		cache.UnmarkReqIDConsumed(pl.Spec.ReqID)
+		cache.UnmarkReqIDConsumed(pl.Namespace, pl.Spec.ReqID)
 	})
 	dryRun := true
 	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
@@ -36,14 +36,14 @@ func TestDryRunLeavesPlacementForRealCreate(t *testing.T) {
 	if !preview.Allowed || !bytes.Contains(preview.Patch, []byte("GPU-7e6e20c7")) {
 		t.Fatalf("missing preview GPU patch: %+v", preview)
 	}
-	if _, ok := active.Get(pl.Namespace, pl.Name); !ok || cache.IsReqIDConsumed(pl.Spec.ReqID) {
+	if _, ok := active.Get(pl.Namespace, pl.Name); !ok || cache.IsReqIDConsumed(pl.Namespace, pl.Spec.ReqID) {
 		t.Fatal("preview consumed placement")
 	}
 
 	req.UID = "real"
 	req.DryRun = nil
 	result := m.Handle(t.Context(), req)
-	if !result.Allowed || !bytes.Contains(result.Patch, []byte("GPU-7e6e20c7")) || !cache.IsReqIDConsumed(pl.Spec.ReqID) {
+	if !result.Allowed || !bytes.Contains(result.Patch, []byte("GPU-7e6e20c7")) || !cache.IsReqIDConsumed(pl.Namespace, pl.Spec.ReqID) {
 		t.Fatalf("real CREATE did not consume and patch placement: %+v", result)
 	}
 }
@@ -58,7 +58,7 @@ func TestUnresolvedPlacementIsNotApplied(t *testing.T) {
 	active.AddOrUpdate(pl)
 	t.Cleanup(func() {
 		active.Delete(pl.Namespace, pl.Name)
-		cache.UnmarkReqIDConsumed(pl.Spec.ReqID)
+		cache.UnmarkReqIDConsumed(pl.Namespace, pl.Spec.ReqID)
 	})
 	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		UID: "rejected", Operation: admissionv1.Create,
@@ -68,7 +68,7 @@ func TestUnresolvedPlacementIsNotApplied(t *testing.T) {
 	if resp := m.Handle(t.Context(), req); !resp.Allowed || resp.Patch != nil || len(resp.Warnings) != 1 {
 		t.Fatalf("want the Pod unchanged and a warning: %+v", resp)
 	}
-	if _, ok := active.Get(pl.Namespace, pl.Name); !ok || cache.IsReqIDConsumed(pl.Spec.ReqID) {
+	if _, ok := active.Get(pl.Namespace, pl.Name); !ok || cache.IsReqIDConsumed(pl.Namespace, pl.Spec.ReqID) {
 		t.Fatal("the placement was consumed")
 	}
 }

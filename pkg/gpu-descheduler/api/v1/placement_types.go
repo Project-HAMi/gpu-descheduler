@@ -25,6 +25,7 @@ type HamiPodPlacement struct {
 type HamiPodPlacementSpec struct {
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=5
+	// +kubebuilder:validation:MaxLength=253
 	ReqID string `json:"reqID"`
 
 	// +kubebuilder:validation:Required
@@ -34,6 +35,8 @@ type HamiPodPlacementSpec struct {
 	NodeName string `json:"nodeName"`
 
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=16
 	GPUDevices []string `json:"gpuDevices"`
 
 	// EvictPod is a Pod in the same namespace to evict first. If the eviction

@@ -57,7 +57,6 @@ func handleClusterInfo(w http.ResponseWriter, r *http.Request, cs *clusterstate.
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	nodes := cs.GetAllNodes()
 	resp := buildClusterInfoResponse(cs, nodes)
@@ -148,6 +147,10 @@ type AssignmentResponse struct {
 // headers, so a client that never finishes them cannot hold a connection.
 var apiReadHeaderTimeout = 5 * time.Second
 
+// apiAddr is reachable with kubectl port-forward only: the API shows the Pods and
+// placements of every namespace and asks for no credentials.
+const apiAddr = "127.0.0.1:8083"
+
 // newAPIServer returns the server for the read-only API on addr.
 func newAPIServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: apiReadHeaderTimeout}
@@ -173,7 +176,6 @@ func handlePlacementCache(w http.ResponseWriter, r *http.Request, pc *cache.Plac
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	placements := pc.ListAll()
 	resp := buildPlacementCacheResponse(placements)
