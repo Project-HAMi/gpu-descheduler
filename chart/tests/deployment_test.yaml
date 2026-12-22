@@ -63,6 +63,22 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "maxMovesPerPlan"
+  - it: accepts every duration the binary accepts
+    set:
+      defrag:
+        interval: 1m0s
+        minPending: 1500ms
+        cooldown: 0.5s
+        minPodAge: "0"
+    asserts:
+      - notFailedTemplate: {}
+  - it: refuses a defrag interval of zero
+    set:
+      defrag:
+        interval: 0m0s
+    asserts:
+      - failedTemplate:
+          errorPattern: "interval"
   - it: refuses a defrag interval without a unit
     set:
       defrag:
