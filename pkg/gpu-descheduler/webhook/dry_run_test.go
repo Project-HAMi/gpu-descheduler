@@ -17,7 +17,6 @@ import (
 
 func TestDryRunLeavesPlacementForRealCreate(t *testing.T) {
 	active := cache.InitGlobalCache()
-	observations := cache.InitGlobalObservationCache(nil)
 	pl := &placementv1.HamiPodPlacement{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "dry-run-test"}}
 	pl.Spec.ReqID = pl.Name
 	pl.Spec.NodeName = "k8s-gpu-3080x2"
@@ -25,10 +24,7 @@ func TestDryRunLeavesPlacementForRealCreate(t *testing.T) {
 	active.AddOrUpdate(pl)
 	t.Cleanup(func() {
 		active.Delete(pl.Namespace, pl.Name)
-		observations.Remove(pl.Namespace, pl.Name)
 		cache.UnmarkReqIDConsumed(pl.Spec.ReqID)
-		cache.ConsumeAdmissionMapping("preview")
-		cache.ConsumeAdmissionMapping("real")
 	})
 	dryRun := true
 	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
@@ -43,12 +39,6 @@ func TestDryRunLeavesPlacementForRealCreate(t *testing.T) {
 	if _, ok := active.Get(pl.Namespace, pl.Name); !ok || cache.IsReqIDConsumed(pl.Spec.ReqID) {
 		t.Fatal("preview consumed placement")
 	}
-	if _, ok := observations.Get(pl.Namespace, pl.Name); ok {
-		t.Fatal("preview started pod observation")
-	}
-	if _, ok := cache.FindPlacementByAdmissionUID("preview"); ok {
-		t.Fatal("preview recorded admission UID")
-	}
 
 	req.UID = "real"
 	req.DryRun = nil
@@ -58,9 +48,9 @@ func TestDryRunLeavesPlacementForRealCreate(t *testing.T) {
 	}
 }
 
-func TestRejectedPodDoesNotConsumePlacement(t *testing.T) {
+// A GPU that is not there must not keep the workload from starting.
+func TestUnresolvedPlacementIsNotApplied(t *testing.T) {
 	active := cache.InitGlobalCache()
-	observations := cache.InitGlobalObservationCache(nil)
 	pl := &placementv1.HamiPodPlacement{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "missing-gpu"}}
 	pl.Spec.ReqID = pl.Name
 	pl.Spec.NodeName = "k8s-gpu-3080x2"
@@ -68,22 +58,17 @@ func TestRejectedPodDoesNotConsumePlacement(t *testing.T) {
 	active.AddOrUpdate(pl)
 	t.Cleanup(func() {
 		active.Delete(pl.Namespace, pl.Name)
-		observations.Remove(pl.Namespace, pl.Name)
 		cache.UnmarkReqIDConsumed(pl.Spec.ReqID)
-		cache.ConsumeAdmissionMapping("rejected")
 	})
 	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		UID: "rejected", Operation: admissionv1.Create,
 		Object: runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"worker","namespace":"default"},"spec":{"schedulerName":"hami-scheduler"}}`)},
 	}}
 	m := PodMutator{Decoder: admission.NewDecoder(scheme.Scheme), ClusterState: clusterstate.NewFakeClusterState()}
-	if resp := m.Handle(t.Context(), req); resp.Allowed {
-		t.Fatalf("Pod with an unknown target GPU was allowed: %+v", resp)
+	if resp := m.Handle(t.Context(), req); !resp.Allowed || resp.Patch != nil || len(resp.Warnings) != 1 {
+		t.Fatalf("want the Pod unchanged and a warning: %+v", resp)
 	}
 	if _, ok := active.Get(pl.Namespace, pl.Name); !ok || cache.IsReqIDConsumed(pl.Spec.ReqID) {
-		t.Fatal("rejected Pod consumed the placement")
-	}
-	if _, ok := cache.FindPlacementByAdmissionUID("rejected"); ok {
-		t.Fatal("rejected Pod recorded an admission UID")
+		t.Fatal("the placement was consumed")
 	}
 }

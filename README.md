@@ -90,7 +90,9 @@ The CRD is in `chart/templates/crd/hamipodplacement.yaml`. The chart installs it
 kubectl apply -f chart/templates/crd/hamipodplacement.yaml
 ```
 
-A placement is used by one Pod. That Pod must use `schedulerName: hami-scheduler` and match `podSelector`. When several placements match a Pod, the oldest one is used. The placement status records the use, so a restart does not offer the placement again.
+A placement is used by one Pod. That Pod must use `schedulerName: hami-scheduler` and match `podSelector`. When several placements match a Pod, the oldest one is used. The placement status and the annotation `hami.placement.com/placement-ref` on the Pod record the use, so a restart does not offer the placement again.
+
+If the Pod is refused later in the same request, for example by a quota, the placement is offered again after a minute. If the target GPU is gone when the Pod is created, the Pod is created without the placement and the client gets a warning.
 
 ```yaml
 apiVersion: scheduling.hami.placement.com/v1

@@ -37,11 +37,9 @@ func TestEditingConsumedPlacementFails(t *testing.T) {
 		},
 	}
 	pc := cache.InitGlobalCache()
-	cache.InitGlobalObservationCache(nil)
 	pc.AddOrUpdate(pl)
 	t.Cleanup(func() {
 		pc.Delete(pl.Namespace, pl.Name)
-		cache.GetGlobalObservationCache().Remove(pl.Namespace, pl.Name)
 		cache.UnmarkReqIDConsumed(pl.Spec.ReqID)
 	})
 	pod := podWithLabels("edited-pod", map[string]string{"app": "edited"})

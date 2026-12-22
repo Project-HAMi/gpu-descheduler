@@ -16,6 +16,9 @@ spec:
   {{- fail "replicaCount must be 1: placements are matched in the leader's memory, so a second replica would admit Pods without them" }}
   {{- end }}
   replicas: {{ .Values.replicaCount | default 1 }}
+  # A second Pod would get admission requests without knowing the placements.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "gpu-descheduler-webhook.selectorLabels" . | nindent 6 }}

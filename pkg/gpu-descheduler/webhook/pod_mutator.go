@@ -71,6 +71,10 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		"name", pod.Name,
 		"schedulerName", pod.Spec.SchedulerName)
 
+	if cache.JustPlaced(pod) {
+		return admission.Allowed("placed by an earlier call for this request")
+	}
+
 	dryRun := req.DryRun != nil && *req.DryRun
 
 	// Peek first and consume only after the target GPUs resolve, so a request
@@ -128,15 +132,7 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 
 	annotations := map[string]string{}
 
-	admissionUID := string(req.UID)
-
-	annotations[cache.GetAdmissionAnnotationKey()] = admissionUID
-
-	klog.InfoS("[ADMISSION_UID_INJECTED] Added admission UID to patch",
-		"admissionUID", admissionUID,
-		"podNamespace", pod.Namespace,
-		"podName", pod.Name,
-		"placement", placement.Namespace+"/"+placement.Name)
+	annotations[cache.PlacementRefAnnotation] = cache.PlacementRef(placement)
 
 	klog.InfoS("[MATCHED_POD_RECORDING] Pod matched to Placement in Webhook phase",
 		"podNamespace", pod.Namespace,
@@ -150,8 +146,8 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	if m.ClusterState != nil {
 		gpuUUIDs, annotationKey, err := m.resolveGPUDeviceUUIDsWithKey(placement.Spec.NodeName, placement.Spec.GPUDevices)
 		if err != nil {
-			klog.Errorf("failed to resolve GPU device UUIDs: %v", err)
-			return admission.Errored(http.StatusInternalServerError, err)
+			klog.ErrorS(err, "Placement does not resolve, admitting the Pod without it", "namespace", pod.Namespace, "podName", pod.Name, "placement", placement.Name)
+			return admission.Allowed("placement does not resolve").WithWarnings(fmt.Sprintf("HamiPodPlacement %s was not applied: %v", placement.Name, err))
 		}
 
 		nodeName := placement.Spec.NodeName
@@ -192,13 +188,16 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	}
 
 	if !dryRun {
+		// The API server no longer waits for this answer, so the Pod would not get the patch.
+		if ctx.Err() != nil {
+			return admission.Errored(http.StatusRequestTimeout, ctx.Err())
+		}
 		consumed, ok := cache.FindPlacementForPod(pod)
 		if !ok || consumed.Namespace != placement.Namespace || consumed.Name != placement.Name {
 			klog.ErrorS(nil, "Placement changed while admitting the Pod, not patching",
 				"namespace", pod.Namespace, "podName", pod.Name, "placement", placement.Name)
 			return admission.Allowed("placement changed during admission")
 		}
-		cache.RecordPendingAdmission(admissionUID, placement, pod.Namespace, pod.Name)
 	}
 
 	klog.InfoS("[ANNOTATIONS_READY] Annotations ready to inject",
