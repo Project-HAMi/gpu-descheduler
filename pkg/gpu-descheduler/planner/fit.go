@@ -1,0 +1,175 @@
+package planner
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/Project-HAMi/HAMi/pkg/device"
+	"github.com/Project-HAMi/HAMi/pkg/util"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/component-helpers/resource"
+	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
+	"k8s.io/klog/v2"
+
+	"gpu-descheduler/pkg/gpu-descheduler/snapshot"
+)
+
+// These mirror HAMi's pkg/device/nvidia.
+const (
+	hamiCoreMode        = "hami-core"
+	nvidiaDevice        = "NVIDIA"
+	useUUIDAnnotation   = "nvidia.com/use-gpuuuid"
+	noUseUUIDAnnotation = "nvidia.com/nouse-gpuuuid"
+	useTypeAnnotation   = "nvidia.com/use-gputype"
+	noUseTypeAnnotation = "nvidia.com/nouse-gputype"
+	modeAnnotation      = "nvidia.com/vgpu-mode"
+)
+
+// usage is what one Pod takes from a GPU.
+type usage struct{ slots, mem, cores int64 }
+
+func charge(gpu *snapshot.GPU, u usage) {
+	gpu.UsedSlots += u.slots
+	gpu.UsedMem += u.mem
+	gpu.UsedCores += u.cores
+}
+
+func release(gpu *snapshot.GPU, u usage) {
+	charge(gpu, usage{-u.slots, -u.mem, -u.cores})
+}
+
+// needs returns what the request takes on this GPU: a percentage depends on
+// the GPU's memory.
+func needs(request device.ContainerDeviceRequest, gpu *snapshot.GPU) usage {
+	mem := request.Memreq
+	if mem == 0 {
+		mem = gpu.Devmem * request.MemPercentagereq / 100
+	}
+	return usage{1, mem, request.Coresreq}
+}
+
+// fits mirrors Fit in HAMi's pkg/device/nvidia for a single GPU. MIG and MPS
+// are not modelled, and the pins are left to selects.
+func fits(pod *corev1.Pod, request device.ContainerDeviceRequest, gpu *snapshot.GPU) bool {
+	need := needs(request, gpu)
+	switch {
+	case gpu.Mode != hamiCoreMode, !gpu.Health, gpu.Cordoned,
+		gpu.UsedSlots >= gpu.Count,
+		gpu.Devmem-gpu.UsedMem < need.mem,
+		gpu.Devcore-gpu.UsedCores < need.cores,
+		// 100 cores ask for the GPU alone, 0 cores need some left.
+		gpu.Devcore == 100 && need.cores == 100 && gpu.UsedSlots > 0,
+		gpu.Devcore != 0 && gpu.UsedCores == gpu.Devcore && need.cores == 0:
+		return false
+	}
+	if mode, ok := pod.Annotations[modeAnnotation]; ok && !strings.Contains(mode, gpu.Mode) {
+		return false
+	}
+	mutex := util.PolicyContains(util.GetGPUSchedulerPolicyByPod("", pod), util.GPUSchedulerPolicyMutex)
+	return !mutex || gpu.UsedSlots == 0
+}
+
+// selects reports whether the Pod's own pins allow the GPU.
+func selects(pod *corev1.Pod, gpu *snapshot.GPU) bool {
+	return device.CheckUUID(pod.Annotations, gpu.ID, useUUIDAnnotation, noUseUUIDAnnotation, nvidiaDevice) &&
+		device.CheckType(pod.Annotations, gpu.Type, useTypeAnnotation, noUseTypeAnnotation)
+}
+
+// admits checks what kube descheduler's NodeFit checks, except for requests.
+func admits(node *corev1.Node, pod *corev1.Pod) bool {
+	if node.Spec.Unschedulable {
+		return false
+	}
+	if ok, err := nodeaffinity.GetRequiredNodeAffinity(pod).Match(node); err != nil || !ok {
+		return false
+	}
+	_, untolerated := corev1helpers.FindMatchingUntoleratedTaint(klog.Background(), node.Spec.Taints, pod.Spec.Tolerations,
+		func(t *corev1.Taint) bool { return t.Effect != corev1.TaintEffectPreferNoSchedule }, false)
+	return !untolerated
+}
+
+// fitsRequests leaves HAMi's resources to fits, like kube-scheduler does. Moves
+// stay on the node, so they do not change the result.
+func fitsRequests(c snapshot.Config, node *node, pod *corev1.Pod) bool {
+	if int64(len(node.running)) >= node.Status.Allocatable.Pods().Value() {
+		return false
+	}
+	opts := resource.PodResourcesOptions{UseStatusResources: true}
+	free := node.Status.Allocatable.DeepCopy()
+	for _, p := range node.running {
+		for name, quantity := range resource.PodRequests(p, opts) {
+			left := free[name]
+			left.Sub(quantity)
+			free[name] = left
+		}
+	}
+	hami := []corev1.ResourceName{c.CountName, c.MemoryName, c.MemoryPercentName, c.CoreName, c.PriorityName}
+	for name, quantity := range resource.PodRequests(pod, opts) {
+		left := free[name]
+		if !quantity.IsZero() && left.Cmp(quantity) < 0 && !slices.Contains(hami, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// modelled reports whether the planner knows every constraint that can keep the
+// Pod from a node.
+func modelled(s *snapshot.Snapshot, pod *corev1.Pod) bool {
+	spec := &pod.Spec
+	if spec.HostNetwork || len(spec.ResourceClaims) > 0 || spec.SchedulingGroup != nil {
+		return false
+	}
+	if a := spec.Affinity; a != nil {
+		if a.PodAffinity != nil && len(a.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution) > 0 ||
+			a.PodAntiAffinity != nil && len(a.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution) > 0 {
+			return false
+		}
+	}
+	for _, c := range spec.TopologySpreadConstraints {
+		if c.WhenUnsatisfiable == corev1.DoNotSchedule {
+			return false
+		}
+	}
+	for _, v := range spec.Volumes {
+		if v.PersistentVolumeClaim != nil || v.Ephemeral != nil {
+			return false
+		}
+	}
+	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
+		if slices.ContainsFunc(c.Ports, func(p corev1.ContainerPort) bool { return p.HostPort != 0 }) {
+			return false
+		}
+	}
+	for _, pods := range s.Pods {
+		for _, other := range pods {
+			if repels(other, pod) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// repels reports whether a required anti-affinity of other may select pod. A
+// namespace selector counts as a match.
+func repels(other, pod *corev1.Pod) bool {
+	if other.Spec.Affinity == nil || other.Spec.Affinity.PodAntiAffinity == nil {
+		return false
+	}
+	for _, term := range other.Spec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution {
+		namespaces := term.Namespaces
+		if len(namespaces) == 0 {
+			namespaces = []string{other.Namespace}
+		}
+		selector, err := metav1.LabelSelectorAsSelector(term.LabelSelector)
+		if err != nil || (term.NamespaceSelector != nil || slices.Contains(namespaces, pod.Namespace)) &&
+			selector.Matches(labels.Set(pod.Labels)) {
+			return true
+		}
+	}
+	return false
+}

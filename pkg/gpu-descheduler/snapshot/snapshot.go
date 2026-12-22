@@ -15,18 +15,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// These live in HAMi's pkg/device/nvidia, which needs cgo for NVML. The
-// resource names are HAMi's defaults.
+// These live in HAMi's pkg/device/nvidia, which needs cgo for NVML.
 const (
 	nvidiaDevice        = "NVIDIA"
 	remoteMode          = "remote"
+	migMode             = "mig"
 	registerAnnotation  = "hami.io/node-nvidia-register"
 	allocatedAnnotation = "hami.io/vgpu-devices-allocated"
-
-	resourceCount         corev1.ResourceName = "nvidia.com/gpu"
-	resourceMemory        corev1.ResourceName = "nvidia.com/gpumem"
-	resourceMemoryPercent corev1.ResourceName = "nvidia.com/gpumem-percentage"
-	resourceCores         corev1.ResourceName = "nvidia.com/gpucores"
+	migAnnotation       = "hami.io/vgpu-mig-allocations"
 )
 
 // GPU is a registered GPU and what HAMi has allocated on it.
@@ -42,8 +38,9 @@ type GPU struct {
 // while it terminates.
 type AllocatedPod struct {
 	*corev1.Pod
-	Node    string
-	Devices device.ContainerDevices // one entry per GPU
+	Node     string
+	Devices  device.ContainerDevices         // per container and GPU
+	Requests []device.ContainerDeviceRequest // one per container, init containers first
 }
 
 // PendingPod is a Pod that requests GPUs and has no allocation.
@@ -52,17 +49,29 @@ type PendingPod struct {
 	Requests []device.ContainerDeviceRequest // one per container, init containers first
 }
 
-// Snapshot is the GPU state of the cluster at one point in time.
-type Snapshot struct {
-	Nodes     map[string]map[string]*GPU // by node name and GPU UUID
-	Allocated []AllocatedPod
-	Pending   []PendingPod
+// Node is a node with GPUs that HAMi schedules on.
+type Node struct {
+	*corev1.Node
+	GPUs map[string]*GPU // by UUID
 }
 
-// Build reads Nodes and Pods from c. With the manager's client they come from
-// informers. It assumes HAMi's default resource names, memoryFactor,
-// defaultMemory and defaultCores.
-func Build(ctx context.Context, c client.Reader) (*Snapshot, error) {
+// Snapshot is the GPU state of the cluster at one point in time.
+type Snapshot struct {
+	Config    Config
+	Nodes     map[string]*Node // by name
+	Allocated []AllocatedPod
+	Pending   []PendingPod
+	// Pods are the unfinished Pods of every node, also those without a GPU.
+	Pods map[string][]*corev1.Pod
+	// Nominated are the nodes preemption is freeing room on.
+	Nominated map[string]bool
+	// Quotas are the namespaces with a GPU quota that HAMi enforces.
+	Quotas map[string]bool
+}
+
+// Build reads Nodes, Pods and ResourceQuotas from c. With the manager's client
+// they come from informers.
+func Build(ctx context.Context, c client.Reader, cfg Config) (*Snapshot, error) {
 	var nodes corev1.NodeList
 	if err := c.List(ctx, &nodes); err != nil {
 		return nil, fmt.Errorf("list nodes: %w", err)
@@ -71,8 +80,21 @@ func Build(ctx context.Context, c client.Reader) (*Snapshot, error) {
 	if err := c.List(ctx, &pods); err != nil {
 		return nil, fmt.Errorf("list pods: %w", err)
 	}
+	var quotas corev1.ResourceQuotaList
+	if err := c.List(ctx, &quotas); err != nil {
+		return nil, fmt.Errorf("list resource quotas: %w", err)
+	}
 
-	s := &Snapshot{Nodes: make(map[string]map[string]*GPU)}
+	s := &Snapshot{
+		Config:    cfg,
+		Nodes:     make(map[string]*Node),
+		Pods:      make(map[string][]*corev1.Pod),
+		Nominated: make(map[string]bool),
+		Quotas:    make(map[string]bool),
+	}
+	for i := range quotas.Items {
+		s.addQuota(&quotas.Items[i])
+	}
 	for i := range nodes.Items {
 		s.addNode(&nodes.Items[i])
 	}
@@ -85,7 +107,7 @@ func Build(ctx context.Context, c client.Reader) (*Snapshot, error) {
 func (s *Snapshot) addNode(node *corev1.Node) {
 	register, ok := node.Annotations[registerAnnotation]
 	// HAMi drops a node whose device plugin is gone, the annotation stays.
-	if !ok || node.Status.Allocatable.Name(resourceCount, resource.DecimalSI).IsZero() {
+	if !ok || node.Status.Allocatable.Name(s.Config.CountName, resource.DecimalSI).IsZero() {
 		return
 	}
 	infos, err := device.UnMarshalNodeDevices(register)
@@ -102,16 +124,39 @@ func (s *Snapshot) addNode(node *corev1.Node) {
 		_, isCordoned := cordoned[info.ID]
 		gpus[info.ID] = &GPU{DeviceInfo: *info, Cordoned: isCordoned}
 	}
-	s.Nodes[node.Name] = gpus
+	s.Nodes[node.Name] = &Node{Node: node, GPUs: gpus}
+}
+
+// addQuota mirrors HAMi, which ignores scoped quotas and counts memory and
+// cores only.
+func (s *Snapshot) addQuota(quota *corev1.ResourceQuota) {
+	if len(quota.Spec.Scopes) > 0 || (quota.Spec.ScopeSelector != nil && len(quota.Spec.ScopeSelector.MatchExpressions) > 0) {
+		return
+	}
+	for _, name := range []corev1.ResourceName{s.Config.MemoryName, s.Config.CoreName} {
+		if _, ok := quota.Spec.Hard["limits."+name]; ok {
+			s.Quotas[quota.Namespace] = true
+		}
+	}
 }
 
 func (s *Snapshot) addPod(pod *corev1.Pod) {
 	if util.IsPodInTerminatedState(pod) {
 		return
 	}
+	if pod.Spec.NodeName == "" && pod.Status.NominatedNodeName != "" {
+		s.Nominated[pod.Status.NominatedNodeName] = true
+	}
 	node, assigned := pod.Annotations[util.AssignedNodeAnnotations]
-	if !assigned || refused(pod) {
-		if requests := gpuRequests(pod); requests != nil && pod.Spec.NodeName == "" && pod.DeletionTimestamp == nil {
+	assigned = assigned && !refused(pod)
+	if pod.Spec.NodeName != "" {
+		s.Pods[pod.Spec.NodeName] = append(s.Pods[pod.Spec.NodeName], pod)
+	} else if assigned {
+		s.Pods[node] = append(s.Pods[node], pod)
+	}
+	requests := s.gpuRequests(pod)
+	if !assigned {
+		if requests != nil && pod.Spec.NodeName == "" && pod.DeletionTimestamp == nil {
 			s.Pending = append(s.Pending, PendingPod{Pod: pod, Requests: requests})
 		}
 		return
@@ -135,9 +180,17 @@ func (s *Snapshot) addPod(pod *corev1.Pod) {
 	if len(devices) == 0 {
 		return
 	}
-	s.Allocated = append(s.Allocated, AllocatedPod{Pod: pod, Node: node, Devices: devices})
+	s.Allocated = append(s.Allocated, AllocatedPod{Pod: pod, Node: node, Devices: devices, Requests: requests})
+	if s.Nodes[node] == nil {
+		return
+	}
+	_, isMig := pod.Annotations[migAnnotation]
 	for _, d := range devices {
-		if gpu := s.Nodes[node][d.UUID]; gpu != nil {
+		if gpu := s.Nodes[node].GPUs[d.UUID]; gpu != nil {
+			// HAMi stops using a GPU that left MIG mode with a MIG Pod on it.
+			if isMig && gpu.Mode != migMode {
+				gpu.Health = false
+			}
 			gpu.UsedSlots += d.Slots
 			gpu.UsedMem += d.Usedmem
 			gpu.UsedCores += d.Usedcores
@@ -162,12 +215,12 @@ func refused(pod *corev1.Pod) bool {
 }
 
 // gpuRequests returns nil when no container requests a GPU.
-func gpuRequests(pod *corev1.Pod) []device.ContainerDeviceRequest {
+func (s *Snapshot) gpuRequests(pod *corev1.Pod) []device.ContainerDeviceRequest {
 	var requests []device.ContainerDeviceRequest
 	found := false
 	for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
 		for i := range containers {
-			request := gpuRequest(containers[i].Resources.Limits)
+			request := s.gpuRequest(containers[i].Resources.Limits)
 			found = found || request.Nums > 0
 			requests = append(requests, request)
 		}
@@ -180,22 +233,28 @@ func gpuRequests(pod *corev1.Pod) []device.ContainerDeviceRequest {
 
 // gpuRequest reads limits only: the API server requires them for extended
 // resources and keeps requests equal.
-func gpuRequest(limits corev1.ResourceList) device.ContainerDeviceRequest {
+func (s *Snapshot) gpuRequest(limits corev1.ResourceList) device.ContainerDeviceRequest {
 	value := func(name corev1.ResourceName) int64 {
 		return limits.Name(name, resource.DecimalSI).Value()
 	}
-	if value(resourceCount) == 0 {
+	if value(s.Config.CountName) == 0 {
 		return device.ContainerDeviceRequest{}
 	}
 	request := device.ContainerDeviceRequest{
-		Nums:             value(resourceCount),
+		Nums:             value(s.Config.CountName),
 		Type:             nvidiaDevice,
-		Memreq:           value(resourceMemory),
-		MemPercentagereq: value(resourceMemoryPercent),
-		Coresreq:         value(resourceCores),
+		Memreq:           value(s.Config.MemoryName) * max(s.Config.MemoryFactor, 1),
+		MemPercentagereq: value(s.Config.MemoryPercentName),
+		Coresreq:         s.Config.DefaultCores,
+	}
+	if _, ok := limits[s.Config.CoreName]; ok {
+		request.Coresreq = value(s.Config.CoreName)
 	}
 	if request.Memreq == 0 && request.MemPercentagereq == 0 {
-		request.MemPercentagereq = 100
+		request.Memreq = s.Config.DefaultMemory
+		if request.Memreq == 0 {
+			request.MemPercentagereq = 100
+		}
 	}
 	return request
 }

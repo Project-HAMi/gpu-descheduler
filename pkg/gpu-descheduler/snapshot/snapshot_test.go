@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -19,8 +20,9 @@ import (
 // running HAMi v2.11.1, and cut down to the fields the snapshot reads.
 type cluster struct {
 	client.Reader
-	nodes corev1.NodeList
-	pods  corev1.PodList
+	nodes  corev1.NodeList
+	pods   corev1.PodList
+	quotas corev1.ResourceQuotaList
 }
 
 func (c *cluster) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
@@ -29,6 +31,8 @@ func (c *cluster) List(_ context.Context, list client.ObjectList, _ ...client.Li
 		*l = c.nodes
 	case *corev1.PodList:
 		*l = c.pods
+	case *corev1.ResourceQuotaList:
+		*l = c.quotas
 	}
 	return nil
 }
@@ -50,7 +54,7 @@ func captured(t *testing.T) *cluster {
 
 func build(t *testing.T, c *cluster) *Snapshot {
 	t.Helper()
-	s, err := Build(context.Background(), c)
+	s, err := Build(context.Background(), c, DefaultConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +88,7 @@ func TestUsageMatchesSchedulerMetrics(t *testing.T) {
 		for _, l := range metrics[0].GetLabel() {
 			labels[l.GetName()] = l.GetValue()
 		}
-		gpu := s.Nodes[labels["node"]][labels["device_uuid"]]
+		gpu := s.Nodes[labels["node"]].GPUs[labels["device_uuid"]]
 		if gpu == nil {
 			t.Fatalf("%s: no GPU for %v", name, labels)
 		}
@@ -95,7 +99,7 @@ func TestUsageMatchesSchedulerMetrics(t *testing.T) {
 }
 
 func TestGPUFieldsMissingFromMetrics(t *testing.T) {
-	gpus := build(t, captured(t)).Nodes["gpu-node-1"]
+	gpus := build(t, captured(t)).Nodes["gpu-node-1"].GPUs
 	if len(gpus) != 1 {
 		t.Fatalf("got %d GPUs, want 1", len(gpus))
 	}
@@ -182,7 +186,7 @@ func TestNodesHAMiDoesNotSchedule(t *testing.T) {
 
 	c = captured(t)
 	c.nodes.Items[0].Annotations[registerAnnotation] = `[{"id":"GPU-a","mode":"remote"},null,{"id":"GPU-b"}]`
-	gpus := build(t, c).Nodes["gpu-node-1"]
+	gpus := build(t, c).Nodes["gpu-node-1"].GPUs
 	if len(gpus) != 1 || gpus["GPU-b"] == nil {
 		t.Errorf("remote and null GPUs: got %v", gpus)
 	}
@@ -199,5 +203,104 @@ func TestInvalidAnnotationsAreSkipped(t *testing.T) {
 	s := build(t, c)
 	if len(s.Nodes) != 0 || len(s.Allocated) != 6 {
 		t.Errorf("got %d nodes and %d allocated Pods, want 0 and 6", len(s.Nodes), len(s.Allocated))
+	}
+}
+
+func TestPodsPerNode(t *testing.T) {
+	c := captured(t)
+	c.pods.Items = append(c.pods.Items, corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "preempting"},
+		Status:     corev1.PodStatus{NominatedNodeName: "gpu-node-1"},
+	})
+	for i := range c.pods.Items {
+		if c.pods.Items[i].Name == "plain" {
+			c.pods.Items[i].Spec.NodeName = "" // passed Filter, not bound yet
+		}
+	}
+	s := build(t, c)
+	names := map[string]bool{}
+	for _, p := range s.Pods["gpu-node-1"] {
+		names[p.Name] = true
+	}
+	if !names["cpu-only"] || !names["plain"] || names["blocked"] || names["finished"] {
+		t.Errorf("got Pods %v", names)
+	}
+	if !s.Nominated["gpu-node-1"] {
+		t.Error("the node with a nominated Pod is not marked")
+	}
+}
+
+func TestQuotas(t *testing.T) {
+	c := captured(t)
+	for ns, spec := range map[string]corev1.ResourceQuotaSpec{
+		"memory": {Hard: corev1.ResourceList{"limits.nvidia.com/gpumem": resource.MustParse("1")}},
+		"cores":  {Hard: corev1.ResourceList{"limits.nvidia.com/gpucores": resource.MustParse("1")}},
+		"cpu":    {Hard: corev1.ResourceList{"limits.cpu": resource.MustParse("1")}},
+		"scoped": {
+			Hard:   corev1.ResourceList{"limits.nvidia.com/gpumem": resource.MustParse("1")},
+			Scopes: []corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeNotTerminating},
+		},
+	} {
+		c.quotas.Items = append(c.quotas.Items, corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns}, Spec: spec})
+	}
+	if got, want := build(t, c).Quotas, map[string]bool{"memory": true, "cores": true}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestMIGPodOnAGPUThatLeftMIGMode(t *testing.T) {
+	c := captured(t)
+	for i := range c.pods.Items {
+		if c.pods.Items[i].Name == "plain" {
+			c.pods.Items[i].Annotations[migAnnotation] = "[]"
+		}
+	}
+	for _, gpu := range build(t, c).Nodes["gpu-node-1"].GPUs {
+		if gpu.Health {
+			t.Error("the GPU counts as healthy")
+		}
+	}
+}
+
+func TestConfig(t *testing.T) {
+	cfg, err := ParseConfig([]byte(`
+nvidia:
+  resourceCountName: example.com/gpu
+  resourceMemoryName: example.com/mem
+  resourceMemoryPercentageName: example.com/percent
+  resourceCoreName: example.com/cores
+  memoryFactor: 1024
+  defaultMemory: 5000
+  defaultCores: 20
+amd:
+  defaultCores: 7
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Snapshot{Config: cfg}
+	for name, tc := range map[string]struct {
+		limits map[corev1.ResourceName]string
+		want   device.ContainerDeviceRequest
+	}{
+		"defaults": {nil, device.ContainerDeviceRequest{Memreq: 5000, Coresreq: 20}},
+		"factor":   {map[corev1.ResourceName]string{"example.com/mem": "4"}, device.ContainerDeviceRequest{Memreq: 4096, Coresreq: 20}},
+		"percent":  {map[corev1.ResourceName]string{"example.com/percent": "50"}, device.ContainerDeviceRequest{MemPercentagereq: 50, Coresreq: 20}},
+		"no cores": {map[corev1.ResourceName]string{"example.com/cores": "0"}, device.ContainerDeviceRequest{Memreq: 5000}},
+	} {
+		limits := corev1.ResourceList{"example.com/gpu": resource.MustParse("1")}
+		for k, v := range tc.limits {
+			limits[k] = resource.MustParse(v)
+		}
+		tc.want.Nums, tc.want.Type = 1, "NVIDIA"
+		if got := s.gpuRequest(limits); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %+v, want %+v", name, got, tc.want)
+		}
+	}
+	if _, err := ParseConfig([]byte("{")); err == nil {
+		t.Error("invalid YAML: got no error")
+	}
+	if cfg, err := ParseConfig(nil); err != nil || cfg != DefaultConfig() {
+		t.Errorf("empty config: got %+v, %v", cfg, err)
 	}
 }

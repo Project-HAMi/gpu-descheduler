@@ -32,7 +32,7 @@ tests:
           path: rules[2].verbs
           value: ["get", "list", "watch"]
 
-  - it: lets the snapshot read Nodes
+  - it: lets the snapshot read Nodes and ResourceQuotas
     template: rbac/clusterrole.yaml
     asserts:
       - contains:
@@ -40,4 +40,10 @@ tests:
           content:
             apiGroups: [""]
             resources: ["nodes"]
+            verbs: ["get", "list", "watch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["resourcequotas"]
             verbs: ["get", "list", "watch"]
