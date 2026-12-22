@@ -17,23 +17,15 @@ limitations under the License.
 package cache
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"io"
-	"net"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
-	utilnet "k8s.io/apimachinery/pkg/util/net"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
@@ -217,520 +209,6 @@ func isTerminalOrMatchedPhase(phase string) bool {
 	}
 }
 
-// ==================== Observation Cache ====================
-
-// ObservedPodPlacement records the matched placement-pod relationship
-type ObservedPodPlacement struct {
-	Placement      *placementv1.HamiPodPlacement
-	PodNamespace   string
-	PodName        string
-	MatchedAt      time.Time
-	RetryCount     int
-	pendingFailure string
-}
-
-// ObservationCache maintains matched placement records waiting for Pod deployment to complete
-// Core functions:
-//   - Ensure idempotency: prevent the same placement from being reused
-//   - Status tracking: record the binding relationship between placement and pod
-//   - Async monitoring: work with background goroutines to check pod deployment status and update CRD
-type ObservationCache struct {
-	mu           sync.RWMutex
-	observations map[string]*ObservedPodPlacement // key: placement namespace/name
-	client       kubernetes.Interface
-	ctx          context.Context
-	cancel       context.CancelFunc
-}
-
-// NewObservationCache creates an observation cache instance
-func NewObservationCache(client kubernetes.Interface) *ObservationCache {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &ObservationCache{
-		observations: make(map[string]*ObservedPodPlacement),
-		client:       client,
-		ctx:          ctx,
-		cancel:       cancel,
-	}
-}
-
-// Add adds an observation record (called after matching from PlacementCache)
-func (oc *ObservationCache) Add(placement *placementv1.HamiPodPlacement, podNamespace, podName string) {
-	key := cacheKey(placement.Namespace, placement.Name)
-
-	if podName == "" {
-		klog.V(2).InfoS("⚠️ [EMPTY_POD_NAME] Adding to observation cache with empty pod name (Webhook phase, Pod not yet created)",
-			"key", key,
-			"pod", podNamespace+"/<empty>",
-			"reqID", placement.Spec.ReqID,
-			"note", "Will skip status checks until Pod name is available")
-	}
-
-	oc.mu.Lock()
-	defer oc.mu.Unlock()
-
-	now := time.Now()
-	if existing, exists := oc.observations[key]; exists {
-		klog.V(3).InfoS("Updating existing observation",
-			"key", key,
-			"oldPod", existing.PodNamespace+"/"+existing.PodName,
-			"newPod", podNamespace+"/"+podName)
-		existing.Placement = placement.DeepCopy()
-		existing.PodNamespace = podNamespace
-		existing.PodName = podName
-		existing.MatchedAt = now
-		existing.RetryCount = 0
-		existing.pendingFailure = ""
-	} else {
-		oc.observations[key] = &ObservedPodPlacement{
-			Placement:    placement.DeepCopy(),
-			PodNamespace: podNamespace,
-			PodName:      podName,
-			MatchedAt:    now,
-			RetryCount:   0,
-		}
-		klog.V(3).InfoS("Added to observation cache",
-			"key", key,
-			"pod", podNamespace+"/"+podName,
-			"reqID", placement.Spec.ReqID)
-	}
-}
-
-// Get retrieves a single observation record
-func (oc *ObservationCache) Get(namespace, name string) (*ObservedPodPlacement, bool) {
-	oc.mu.RLock()
-	defer oc.mu.RUnlock()
-
-	if obs, ok := oc.observations[cacheKey(namespace, name)]; ok {
-		return obs, true
-	}
-	return nil, false
-}
-
-// Remove removes an observation record (called after successful or failed deployment)
-func (oc *ObservationCache) Remove(namespace, name string) {
-	key := cacheKey(namespace, name)
-
-	oc.mu.Lock()
-	defer oc.mu.Unlock()
-
-	if _, exists := oc.observations[key]; exists {
-		delete(oc.observations, key)
-		klog.V(3).InfoS("Removed from observation cache",
-			"namespace", namespace,
-			"name", name)
-	}
-}
-
-// UpdatePodName updates the Pod name in the observation record (used for Controller to backfill after detecting Pod creation)
-// Only updates the first matching record with empty PodName, returns whether update was successful
-func (oc *ObservationCache) UpdatePodName(namespace, placementName, podName string) bool {
-	key := cacheKey(namespace, placementName)
-
-	oc.mu.Lock()
-	defer oc.mu.Unlock()
-
-	if obs, exists := oc.observations[key]; exists {
-		if obs.PodName == "" && podName != "" {
-			oldPodName := obs.PodName
-			obs.PodName = podName
-			obs.RetryCount = 0 // Reset retry counter
-
-			klog.InfoS("🔄 [POD_NAME_UPDATED] Updated empty Pod name in observation cache",
-				"key", key,
-				"oldPodName", oldPodName,
-				"newPodName", namespace+"/"+podName,
-				"reqID", obs.Placement.Spec.ReqID,
-				"matchedAt", obs.MatchedAt.Format(time.RFC3339))
-
-			return true
-		}
-
-		klog.V(3).InfoS("[POD_NAME_SKIP] Skipping Pod name update",
-			"key", key,
-			"reason", "Pod name already set or new name is empty",
-			"currentPodName", obs.PodName,
-			"newPodName", podName)
-		return false
-	}
-
-	klog.V(3).InfoS("[POD_NAME_NOT_FOUND] Observation record not found for Pod name update",
-		"key", key,
-		"newPodName", namespace+"/"+podName)
-	return false
-}
-
-// FindFirstEmptyPodNamePlacement finds the first observation record with empty PodName (used for Pod event handling)
-// Returns (namespace, name, found)
-func (oc *ObservationCache) FindFirstEmptyPodNamePlacement(podNamespace string, podLabels map[string]string) (string, string, bool) {
-	oc.mu.RLock()
-	defer oc.mu.RUnlock()
-
-	for key, obs := range oc.observations {
-		if obs.PodNamespace != podNamespace {
-			continue
-		}
-
-		if obs.PodName != "" {
-			continue
-		}
-
-		if labelsMatch(obs.Placement.Spec.PodSelector, podLabels) {
-			klog.V(3).InfoS("[FIND_EMPTY_PLACEMENT] Found first Placement with empty Pod name",
-				"key", key,
-				"reqID", obs.Placement.Spec.ReqID,
-				"podLabels", podLabels)
-
-			return obs.Placement.Namespace, obs.Placement.Name, true
-		}
-	}
-
-	return "", "", false
-}
-
-// labelsMatch checks if Pod labels match LabelSelector
-func labelsMatch(selector metav1.LabelSelector, podLabels map[string]string) bool {
-	matcher, err := metav1.LabelSelectorAsSelector(&selector)
-	if err != nil {
-		klog.V(4).ErrorS(err, "Failed to parse LabelSelector")
-		return false
-	}
-	return matcher.Matches(labels.Set(podLabels))
-}
-
-// ListAll returns all observation records (for debugging)
-func (oc *ObservationCache) ListAll() []*ObservedPodPlacement {
-	oc.mu.RLock()
-	defer oc.mu.RUnlock()
-
-	result := make([]*ObservedPodPlacement, 0, len(oc.observations))
-	for _, obs := range oc.observations {
-		result = append(result, obs)
-	}
-	return result
-}
-
-// Count returns the number of records in observation cache
-func (oc *ObservationCache) Count() int {
-	oc.mu.RLock()
-	defer oc.mu.RUnlock()
-	return len(oc.observations)
-}
-
-// MatchedPodInfo is used to pass matched Pod name to statusUpdater
-type MatchedPodInfo struct {
-	PodName string
-}
-
-// StatusUpdaterFn defines the type of status update function (supports optional MatchedPodInfo parameter)
-type StatusUpdaterFn func(namespace, name, phase, message string, matchedPod ...MatchedPodInfo) error
-
-// StartObserver starts a background goroutine to periodically check Pod deployment status
-// Parameters:
-//   - checkInterval: check interval (default 10 seconds)
-//   - maxRetries: maximum retry count (default 60 times, i.e., 10 minutes timeout)
-//   - statusUpdater: callback function for updating CRD status (supports optional MatchedPodInfo parameter)
-func (oc *ObservationCache) StartObserver(checkInterval time.Duration, maxRetries int, statusUpdater StatusUpdaterFn) {
-	if checkInterval <= 0 {
-		checkInterval = 10 * time.Second
-	}
-	if maxRetries <= 0 {
-		maxRetries = 60
-	}
-
-	go func() {
-		ticker := time.NewTicker(checkInterval)
-		defer ticker.Stop()
-
-		klog.InfoS("Observation cache monitor started",
-			"checkInterval", checkInterval,
-			"maxRetries", maxRetries)
-
-		for {
-			select {
-			case <-oc.ctx.Done():
-				klog.InfoS("Observation cache monitor stopped")
-				return
-			case <-ticker.C:
-				oc.checkPodStatus(maxRetries, statusUpdater)
-			}
-		}
-	}()
-}
-
-// Stop stops the observation goroutine
-func (oc *ObservationCache) Stop() {
-	if oc.cancel != nil {
-		oc.cancel()
-	}
-}
-
-func isRetryableStatusError(err error) bool {
-	var status apierrors.APIStatus
-	if errors.As(err, &status) {
-		return apierrors.IsConflict(err) || apierrors.IsTooManyRequests(err) ||
-			apierrors.IsServiceUnavailable(err) || apierrors.IsInternalError(err) ||
-			apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
-	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		return dnsErr.IsTemporary || dnsErr.IsTimeout
-	}
-	return utilnet.IsTimeout(err) || utilnet.IsConnectionReset(err) ||
-		utilnet.IsConnectionRefused(err) || utilnet.IsHTTP2ConnectionLost(err) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || utilnet.IsProbableEOF(err)
-}
-
-// persistFailure retains a finished observation only if its status write can be retried.
-func (oc *ObservationCache) persistFailure(key string, obs *ObservedPodPlacement, update StatusUpdaterFn) {
-	if update != nil {
-		err := update(obs.Placement.Namespace, obs.Placement.Name, "Failed", obs.pendingFailure)
-		if err != nil && !apierrors.IsNotFound(err) {
-			if isRetryableStatusError(err) {
-				klog.ErrorS(err, "Retrying failed placement status on next observation", "key", key)
-				return
-			}
-			klog.ErrorS(err, "Dropping observation after permanent placement status error", "key", key)
-		}
-	}
-	delete(oc.observations, key)
-}
-
-// podLocation describes where a Pod runs; a freshly created Pod has no node yet.
-func podLocation(pod *corev1.Pod) string {
-	if pod.Spec.NodeName == "" {
-		return "before scheduling"
-	}
-	return "on node " + pod.Spec.NodeName
-}
-
-// checkPodStatus checks the running status of Pods in all observation records
-func (oc *ObservationCache) checkPodStatus(maxRetries int, statusUpdater StatusUpdaterFn) {
-	if oc.client == nil {
-		klog.V(4).InfoS("Kubernetes client not set, skipping pod status check")
-		return
-	}
-
-	oc.mu.Lock()
-	defer oc.mu.Unlock()
-
-	for key, obs := range oc.observations {
-		if obs.pendingFailure != "" {
-			oc.persistFailure(key, obs, statusUpdater)
-			continue
-		}
-		if obs.PodName == "" {
-			klog.V(2).InfoS("ℹ️ [EMPTY_POD_NAME] Observation has empty pod name, will attempt admission-uid based matching",
-				"key", key,
-				"pod", obs.PodNamespace+"/<empty>",
-				"reqID", obs.Placement.Spec.ReqID,
-				"note", "Using admission-uid annotation to find pod instead of name")
-		}
-		podClient := oc.client.CoreV1().Pods(obs.PodNamespace)
-
-		var pod *corev1.Pod
-		var err error
-
-		if obs.PodName != "" {
-			pod, err = podClient.Get(oc.ctx, obs.PodName, metav1.GetOptions{})
-		} else {
-			klog.V(2).InfoS("🔍 [LIST_PODS_BY_ANNOTATION] Listing pods with admission-uid annotation (empty podName fallback)",
-				"namespace", obs.PodNamespace,
-				"placement", key,
-				"reqID", obs.Placement.Spec.ReqID)
-
-			listOpts := metav1.ListOptions{
-				FieldSelector: "metadata.namespace=" + obs.PodNamespace,
-			}
-
-			podList, listErr := podClient.List(oc.ctx, listOpts)
-			if listErr != nil {
-				klog.ErrorS(listErr, "Failed to list pods for admission-uid matching",
-					"namespace", obs.PodNamespace,
-					"key", key)
-				err = listErr
-			} else {
-				found := false
-				for _, p := range podList.Items {
-					if admissionUID, hasAnnotation := p.Annotations[GetAdmissionAnnotationKey()]; hasAnnotation {
-						if info, exists := FindPlacementByAdmissionUID(admissionUID); exists && info.PlacementName == obs.Placement.Name && info.PlacementNS == obs.Placement.Namespace {
-							pod = &p
-							found = true
-							klog.InfoS("✅ [FOUND_POD_BY_ADMISSION_UID] Located pod via admission-uid annotation matching",
-								"pod", p.Namespace+"/"+p.Name,
-								"podUID", p.UID,
-								"admissionUID", admissionUID,
-								"placement", key)
-							break
-						}
-					}
-				}
-
-				if !found {
-					err = &NotFoundError{Message: fmt.Sprintf("no pod with matching admission-uid found for placement %s", key)}
-					klog.V(4).InfoS("No pod with matching admission-uid found yet",
-						"key", key,
-						"totalPodsChecked", len(podList.Items))
-				}
-			}
-		}
-
-		if err != nil {
-			if isNotFoundError(err) {
-				klog.V(4).InfoS("Pod not found yet, will retry",
-					"pod", obs.PodNamespace+"/"+obs.PodName,
-					"key", key,
-					"retryCount", obs.RetryCount)
-				obs.RetryCount++
-			} else {
-				klog.ErrorS(err, "Failed to get pod status",
-					"pod", obs.PodNamespace+"/"+obs.PodName,
-					"key", key)
-				obs.RetryCount++
-			}
-
-			if obs.RetryCount >= maxRetries {
-				klog.V(1).InfoS("Max retries exceeded, marking as failed",
-					"key", key,
-					"pod", obs.PodNamespace+"/"+obs.PodName,
-					"retryCount", obs.RetryCount)
-
-				obs.pendingFailure = fmt.Sprintf("Pod %s/%s not running after %d retries", obs.PodNamespace, obs.PodName, maxRetries)
-				oc.persistFailure(key, obs, statusUpdater)
-			}
-			continue
-		}
-
-		admissionUIDFromAnnotation, hasAdmissionAnnotation := pod.Annotations[GetAdmissionAnnotationKey()]
-		var matchedPlacementNS, matchedPlacementName string
-		var admissionMatched bool
-		var admissionInfo *PendingAdmissionInfo
-
-		if hasAdmissionAnnotation {
-			admissionInfo, admissionMatched = ConsumeAdmissionMapping(admissionUIDFromAnnotation)
-			if admissionMatched {
-				matchedPlacementNS = admissionInfo.PlacementNS
-				matchedPlacementName = admissionInfo.PlacementName
-
-				klog.InfoS("✅ [ADMISSION_UID_MATCH] Perfect match via admission-uid (O(1) lookup)",
-					"admissionUID", admissionUIDFromAnnotation,
-					"realPodUID", pod.UID,
-					"podName", pod.Name,
-					"nodeName", pod.Spec.NodeName,
-					"placement", matchedPlacementNS+"/"+matchedPlacementName,
-					"mapSizeAfterConsume", GetPendingMapSize())
-
-				klog.InfoS("🎯 [ADMISSION_BASED_UPDATE] Updating placement status immediately on detection (no pod status check)",
-					"placement", matchedPlacementNS+"/"+matchedPlacementName,
-					"podUID", pod.UID,
-					"podName", pod.Name,
-					"nodeName", pod.Spec.NodeName,
-					"podPhase", pod.Status.Phase)
-
-				if statusUpdater != nil {
-					matchedPod := MatchedPodInfo{
-						PodName: pod.Name,
-					}
-
-					if err := statusUpdater(
-						matchedPlacementNS,
-						matchedPlacementName,
-						"Matched",
-						fmt.Sprintf("Pod %s (UID: %s) detected %s with phase %s [verified via admission-uid: %s]",
-							pod.Name, pod.UID, podLocation(pod), pod.Status.Phase, admissionUIDFromAnnotation),
-						matchedPod,
-					); err != nil {
-						klog.ErrorS(err, "Failed to update placement status (admission-uid verified)",
-							"placement", matchedPlacementNS+"/"+matchedPlacementName)
-					} else {
-						delete(oc.observations, key)
-						continue
-					}
-				} else {
-					delete(oc.observations, key)
-					continue
-				}
-			} else {
-				klog.V(3).InfoS("[ADMISSION_UID_NO_MAP] Pod has admission-uid annotation but no pending map entry",
-					"admissionUID", admissionUIDFromAnnotation,
-					"possibleReasons", "already consumed by another watcher, or expired")
-			}
-		} else {
-			klog.V(3).InfoS("[NO_ADMISSION_ANNOTATION] Pod missing admission-uid annotation (legacy or pre-upgrade)",
-				"pod", obs.PodNamespace+"/"+obs.PodName,
-				"fallback", "using original observation cache logic")
-		}
-
-		if !admissionMatched && isPodRunningSuccessfully(pod) {
-			klog.InfoS("Pod is running successfully, updating placement status",
-				"pod", obs.PodNamespace+"/"+obs.PodName,
-				"key", key,
-				"reqID", obs.Placement.Spec.ReqID)
-
-			if statusUpdater != nil {
-				if err := statusUpdater(
-					obs.Placement.Namespace,
-					obs.Placement.Name,
-					"Completed",
-					fmt.Sprintf("Pod %s/%s is running successfully on node %s", obs.PodNamespace, obs.PodName, pod.Spec.NodeName),
-				); err != nil {
-					klog.ErrorS(err, "Failed to update placement status to Completed",
-						"key", key)
-				} else {
-					delete(oc.observations, key)
-					continue
-				}
-			} else {
-				delete(oc.observations, key)
-				continue
-			}
-		}
-
-		obs.RetryCount++
-		if obs.RetryCount >= maxRetries {
-			klog.V(1).InfoS("Max retries exceeded but pod not ready, marking as failed",
-				"key", key,
-				"podPhase", pod.Status.Phase,
-				"retryCount", obs.RetryCount)
-
-			obs.pendingFailure = fmt.Sprintf("Pod %s/%s stuck in phase %s after %d checks", obs.PodNamespace, obs.PodName, pod.Status.Phase, maxRetries)
-			oc.persistFailure(key, obs, statusUpdater)
-		}
-	}
-}
-
-// NotFoundError is a custom error type used to indicate Pod not found
-type NotFoundError struct {
-	Message string
-}
-
-func (e *NotFoundError) Error() string {
-	return e.Message + ": not found"
-}
-
-// isNotFoundError checks if it's a resource not found error
-func isNotFoundError(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "not found")
-}
-
-// isPodRunningSuccessfully checks if the Pod is running successfully
-func isPodRunningSuccessfully(pod *corev1.Pod) bool {
-	switch pod.Status.Phase {
-	case corev1.PodRunning:
-		for _, cond := range pod.Status.Conditions {
-			if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue {
-				return true
-			}
-		}
-		return false
-	case corev1.PodSucceeded:
-		return true
-	default:
-		return false
-	}
-}
-
-var globalObservationCache *ObservationCache
-
 // consumedReqIDs records all consumed ReqIDs (globally unique, cross-namespace)
 // Used to implement strong consistency idempotency based on ReqID
 var (
@@ -738,33 +216,22 @@ var (
 	consumedReqIDs = make(map[string]ConsumedReqInfo)
 )
 
-// pendingAdmissionMap records Admission Request UID mapping relationships waiting for Pod matching
-// Core optimization: use admission.UID for precise one-to-one matching, replacing Label Selector traversal
-// Memory management strategy: "use and delete immediately" - remove from Map immediately after successful matching to avoid memory leaks
-// Exception protection: 5-minute timeout auto-cleanup of unmatched records (handle extreme cases like Pod creation failure)
-var (
-	admissionMapMu      sync.RWMutex
-	pendingAdmissionMap = make(map[string]PendingAdmissionInfo)
-)
-
-const (
-	admissionMapStaleThreshold = 5 * time.Minute // Timeout for unmatched records
-	admissionAnnotationKey     = "hami.io/admission-uid"
-)
-
-// PendingAdmissionInfo records information of Admission Request waiting for matching
-type PendingAdmissionInfo struct {
-	AdmissionUID  string    `json:"admissionUid"`
-	PlacementNS   string    `json:"placementNs"`
-	PlacementName string    `json:"placementName"`
-	PodNamespace  string    `json:"podNamespace"`
-	PodName       string    `json:"podName"`
-	CreatedAt     time.Time `json:"createdAt"`
-}
-
 // ConsumedReqIDTTL defines the expiration time for ReqID records (default 24 hours)
 // Records exceeding this time will be automatically cleaned up to prevent unlimited memory growth
 const ConsumedReqIDTTL = 24 * time.Hour
+
+// admissionGrace is how long an admitted Pod may take to appear. The API server
+// gives up on a request after a minute, so then the Pod was refused, for example
+// by a quota.
+const admissionGrace = time.Minute
+
+// PlacementRefAnnotation names the placement a Pod was created with, as <name>/<uid>.
+const PlacementRefAnnotation = "hami.placement.com/placement-ref"
+
+// PlacementRef returns the value of PlacementRefAnnotation.
+func PlacementRef(pl *placementv1.HamiPodPlacement) string {
+	return pl.Name + "/" + string(pl.UID)
+}
 
 // cleanupInterval defines the cleanup task execution interval (default: check once per hour)
 const cleanupInterval = 1 * time.Hour
@@ -777,13 +244,18 @@ type ConsumedReqInfo struct {
 	PodNamespace  string
 	PodName       string
 	ConsumedAt    time.Time
-	Phase         string // "Observing", "Completed", "Failed"
+	Phase         string // "Observing" until the Pod appears, then the placement's phase
 	// Generation is the placement's metadata.generation when it was consumed.
 	// Zero means unknown, for example state loaded from an older file.
 	Generation int64
 	// PlacementUID tells a placement from a later one with the same name. Empty
 	// means unknown.
 	PlacementUID types.UID
+}
+
+// Abandoned reports whether the admitted Pod never appeared.
+func (i ConsumedReqInfo) Abandoned() bool {
+	return i.Phase == "Observing" && time.Since(i.ConsumedAt) > admissionGrace
 }
 
 // IsReqIDConsumed checks if the ReqID has been consumed
@@ -934,183 +406,6 @@ func ListAllConsumedReqIDs() []ConsumedReqInfo {
 	return result
 }
 
-// ==================== Admission-UID Mapping Management (Core Optimization) ====================
-// The following functions implement precise matching mechanism based on Admission Request UID
-// Replaces the original Label Selector traversal approach, providing O(1) lookup performance
-
-// RecordPendingAdmission records the mapping relationship between Admission-UID and Placement in Webhook phase
-// Parameters:
-//   - admissionUID: unique identifier of AdmissionReview request generated by Kubernetes API Server
-//   - placement: matched HamiPodPlacement resource object
-//   - podNS: namespace of target Pod
-//   - podName: name of target Pod (may be empty if using GenerateName)
-//
-// Usage scenario:
-//
-//	Webhook receives CREATE request -> matches Placement -> calls this function to record mapping -> injects annotation into Pod
-//
-// Memory management:
-//
-//	Records are kept in Map until one of the following occurs:
-//	1. Controller detects Pod creation and calls ConsumeAdmissionMapping for successful matching (normal flow)
-//	2. Exceeds admissionMapStaleThreshold time without matching (exception cleanup)
-func RecordPendingAdmission(
-	admissionUID string,
-	placement *placementv1.HamiPodPlacement,
-	podNS, podName string,
-) {
-	admissionMapMu.Lock()
-	defer admissionMapMu.Unlock()
-
-	pendingAdmissionMap[admissionUID] = PendingAdmissionInfo{
-		AdmissionUID:  admissionUID,
-		PlacementNS:   placement.Namespace,
-		PlacementName: placement.Name,
-		PodNamespace:  podNS,
-		PodName:       podName,
-		CreatedAt:     time.Now(),
-	}
-
-	klog.InfoS("[ADMISSION_MAP_ADD] Recorded pending admission mapping",
-		"admissionUID", admissionUID,
-		"pod", podNS+"/"+podName,
-		"placement", placement.Namespace+"/"+placement.Name,
-		"currentMapSize", len(pendingAdmissionMap))
-}
-
-// ConsumeAdmissionMapping consumes (finds + deletes) Admission-UID mapping record
-// Core optimization: atomic operation, completes find and delete in one call to avoid concurrency issues
-//
-// Returns:
-//   - *PendingAdmissionInfo: found mapping information (if exists)
-//   - bool: whether found and successfully consumed
-//
-// Usage scenario:
-//
-//	Controller/Observer detects Pod creation event -> gets admission-uid from Pod annotation
-//	-> calls this function to get corresponding Placement information -> establishes complete Pod <-> Placement association
-//
-// Performance characteristics:
-//
-//	Time complexity O(1), several orders of magnitude faster than Label Selector traversal
-func FindPlacementByAdmissionUID(admissionUID string) (*PendingAdmissionInfo, bool) {
-	admissionMapMu.RLock()
-	defer admissionMapMu.RUnlock()
-
-	info, exists := pendingAdmissionMap[admissionUID]
-	if !exists {
-		return nil, false
-	}
-	return &info, true
-}
-
-// ConsumeAdmissionMapping consumes an Admission mapping relationship (find + delete)
-// Used to find corresponding Placement information via admission-uid in Pod annotation during Controller/Observer phase
-func ConsumeAdmissionMapping(admissionUID string) (*PendingAdmissionInfo, bool) {
-	admissionMapMu.Lock()
-	defer admissionMapMu.Unlock()
-
-	info, exists := pendingAdmissionMap[admissionUID]
-	if !exists {
-		klog.V(3).InfoS("[ADMISSION_MAP_MISS] Admission mapping not found",
-			"admissionUID", admissionUID,
-			"possibleReasons", "already consumed, never recorded, or expired")
-		return nil, false
-	}
-
-	delete(pendingAdmissionMap, admissionUID)
-
-	klog.InfoS("[ADMISSION_MAP_CONSUMED] Successfully consumed admission mapping",
-		"admissionUID", admissionUID,
-		"placement", info.PlacementNS+"/"+info.PlacementName,
-		"pod", info.PodNamespace+"/"+info.PodName,
-		"remainingMapSize", len(pendingAdmissionMap),
-		"lifetime", time.Since(info.CreatedAt).Round(time.Millisecond))
-
-	return &info, true
-}
-
-// GetPendingMapSize gets the number of Admission records currently waiting for matching (for monitoring)
-func GetPendingMapSize() int {
-	admissionMapMu.RLock()
-	defer admissionMapMu.RUnlock()
-	return len(pendingAdmissionMap)
-}
-
-// CleanupStaleAdmissionMappings cleans up Admission records that have timed out without matching
-// Exception protection mechanism: handles extreme cases like Pod creation failure, Webhook restart, etc.
-// Normally, most records should be actively consumed through ConsumeAdmissionMapping rather than cleaned up by this function
-//
-// Cleanup conditions:
-//
-//	Record creation time exceeds admissionMapStaleThreshold (default 5 minutes) and status is still pending
-//
-// Returns:
-//   - int: number of records cleaned
-//   - error: error information (currently always returns nil)
-func CleanupStaleAdmissionMappings() (int, error) {
-	admissionMapMu.Lock()
-	defer admissionMapMu.Unlock()
-
-	now := time.Now()
-	var staleKeys []string
-
-	for uid, info := range pendingAdmissionMap {
-		if now.Sub(info.CreatedAt) > admissionMapStaleThreshold {
-			staleKeys = append(staleKeys, uid)
-		}
-	}
-
-	if len(staleKeys) == 0 {
-		return 0, nil
-	}
-
-	for _, uid := range staleKeys {
-		info := pendingAdmissionMap[uid]
-		klog.InfoS("[ADMISSION_MAP_STALE_CLEANUP] Removing stale admission mapping",
-			"admissionUID", uid,
-			"pod", info.PodNamespace+"/"+info.PodName,
-			"placement", info.PlacementNS+"/"+info.PlacementName,
-			"age", now.Sub(info.CreatedAt).Round(time.Second),
-			"reason", "Pod creation likely failed or webhook restarted")
-
-		delete(pendingAdmissionMap, uid)
-	}
-
-	cleanedCount := len(staleKeys)
-
-	klog.InfoS("[ADMISSION_MAP_CLEANUP_COMPLETE] Cleaned stale admission mappings",
-		"cleanedCount", cleanedCount,
-		"remainingCount", len(pendingAdmissionMap),
-		"staleThreshold", admissionMapStaleThreshold)
-
-	return cleanedCount, nil
-}
-
-// GetAdmissionAnnotationKey returns the key name injected into Pod annotations
-// Unifies management of annotation keys to avoid scattered hardcoding
-func GetAdmissionAnnotationKey() string {
-	return admissionAnnotationKey
-}
-
-// InitGlobalObservationCache initializes global observation cache instance
-func InitGlobalObservationCache(client kubernetes.Interface) *ObservationCache {
-	if globalObservationCache == nil {
-		globalObservationCache = NewObservationCache(client)
-		klog.InfoS("Global observation cache initialized")
-	}
-	return globalObservationCache
-}
-
-// GetGlobalObservationCache gets global observation cache instance
-func GetGlobalObservationCache() *ObservationCache {
-	if globalObservationCache == nil {
-		klog.InfoS("Global observation cache not initialized, creating without k8s client")
-		return NewObservationCache(nil)
-	}
-	return globalObservationCache
-}
-
 // ==================== Global Cache Manager ====================
 
 // globalCacheManager globally unique cache instance
@@ -1135,30 +430,19 @@ func GetGlobalCache() *PlacementCache {
 
 // ==================== Convenience Functions for Webhook ====================
 
-// PeekPlacementForPod returns the oldest matching placement if its ReqID is
-// unused, without consuming it.
+// PeekPlacementForPod returns the oldest matching placement that no other Pod
+// used, without consuming it.
 func PeekPlacementForPod(pod *corev1.Pod) (*placementv1.HamiPodPlacement, bool) {
-	matched := GetGlobalCache().FindMatchingPlacements(pod.Namespace, pod.Labels)
-	if len(matched) == 0 {
-		klog.V(4).InfoS("No matching placement found for pod", "namespace", pod.Namespace, "podName", pod.Name, "podLabels", pod.Labels)
-		return nil, false
+	for _, pl := range GetGlobalCache().FindMatchingPlacements(pod.Namespace, pod.Labels) {
+		if info, consumed := GetReqIDConsumptionInfo(pl.Spec.ReqID); !consumed || info.Abandoned() {
+			return pl, true
+		}
 	}
-	pl := matched[0]
-	klog.V(4).InfoS("Checking first placement for ReqID idempotency", "name", pl.Name, "reqID", pl.Spec.ReqID)
-	if info, consumed := GetReqIDConsumptionInfo(pl.Spec.ReqID); consumed {
-		klog.V(2).InfoS("First placement already consumed (idempotency enforcement)",
-			"name", pl.Name, "reqID", pl.Spec.ReqID, "consumedBy", info.PodNamespace+"/"+info.PodName,
-			"consumedAt", info.ConsumedAt, "currentPhase", info.Phase)
-		return nil, false
-	}
-	return pl, true
+	return nil, false
 }
 
-// FindPlacementForPod is the webhook entry point for consuming a placement.
-// It returns the oldest matching placement and true if its ReqID is
-// available. A successful match moves the placement from the active cache to
-// the observation cache for Pod status tracking and marks the ReqID consumed
-// to prevent reuse. Dry-run requests use PeekPlacementForPod instead.
+// FindPlacementForPod consumes the placement PeekPlacementForPod returns. The
+// controller drops it from the cache once the Pod appears.
 func FindPlacementForPod(pod *corev1.Pod) (*placementv1.HamiPodPlacement, bool) {
 	pl, found := PeekPlacementForPod(pod)
 	if !found {
@@ -1166,15 +450,25 @@ func FindPlacementForPod(pod *corev1.Pod) (*placementv1.HamiPodPlacement, bool) 
 	}
 	klog.InfoS("[PLACEMENT_CONSUMED] Found and consuming placement (single-use guarantee)",
 		"placement", pl.Namespace+"/"+pl.Name, "pod", pod.Namespace+"/"+pod.Name,
-		"reqID", pl.Spec.ReqID, "nodeName", pl.Spec.NodeName, "gpuDevices", pl.Spec.GPUDevices,
-		"action", "Removing from active cache to prevent reuse")
-	klog.V(3).InfoS("Moving placement from active cache to observation cache (ensuring idempotency)",
-		"placement", pl.Namespace+"/"+pl.Name, "pod", pod.Namespace+"/"+pod.Name, "reqID", pl.Spec.ReqID)
-	GetGlobalCache().Delete(pl.Namespace, pl.Name)
-	GetGlobalObservationCache().Add(pl, pod.Namespace, pod.Name)
+		"reqID", pl.Spec.ReqID, "nodeName", pl.Spec.NodeName, "gpuDevices", pl.Spec.GPUDevices)
+	UnmarkReqIDConsumed(pl.Spec.ReqID)
 	MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, "Observing")
 	setConsumedPlacement(pl)
 	return pl, true
+}
+
+// JustPlaced reports whether the Pod got its placement in this same request. The
+// API server calls the webhook again when a later one changes the Pod.
+func JustPlaced(pod *corev1.Pod) bool {
+	_, uid, _ := strings.Cut(pod.Annotations[PlacementRefAnnotation], "/")
+	consumedReqMu.RLock()
+	defer consumedReqMu.RUnlock()
+	for _, info := range consumedReqIDs {
+		if uid != "" && string(info.PlacementUID) == uid && info.Phase == "Observing" {
+			return true
+		}
+	}
+	return false
 }
 
 // setConsumedPlacement records which placement consumed its ReqID, and at which generation.
@@ -1185,14 +479,4 @@ func setConsumedPlacement(pl *placementv1.HamiPodPlacement) {
 		info.Generation, info.PlacementUID = pl.Generation, pl.UID
 		consumedReqIDs[pl.Spec.ReqID] = info
 	}
-}
-
-// HasActivePlacement checks if there are active deployment instructions for the specified Pod
-// Does not return specific data, only used for quick judgment (better performance)
-// Note: This function does not trigger cache movement operations, only queries
-func HasActivePlacement(pod *corev1.Pod) bool {
-	cache := GetGlobalCache()
-
-	matched := cache.FindMatchingPlacements(pod.Namespace, pod.Labels)
-	return len(matched) > 0
 }

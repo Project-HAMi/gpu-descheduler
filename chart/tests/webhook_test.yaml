@@ -1,0 +1,15 @@
+suite: Webhook configuration
+templates:
+  - mutating-webhook.yaml
+tests:
+  - it: leaves the descheduler's own Pod out
+    release:
+      name: gd
+    set:
+      fullnameOverride: foo
+    asserts:
+      - equal:
+          path: webhooks[0].objectSelector
+          value:
+            matchExpressions:
+              - {key: app, operator: NotIn, values: ["foo"]}

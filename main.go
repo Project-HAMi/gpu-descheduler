@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -12,9 +11,7 @@ import (
 	"sync"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -195,6 +192,8 @@ func main() {
 		HealthProbeBindAddress: ":8081",
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "gpu-descheduler.hami.io",
+		// The process ends right after the manager, so the next one can start at once.
+		LeaderElectionReleaseOnCancel: true,
 		WebhookServer: webhook.NewServer(webhook.Options{
 			Host:    "0.0.0.0",
 			Port:    port,
@@ -223,62 +222,6 @@ func main() {
 		close(ready)
 		certsReady = ready
 	}
-
-	obsCache := cache.InitGlobalObservationCache(k8sClient)
-
-	statusUpdater := func(namespace, name, phase, message string, matchedPod ...cache.MatchedPodInfo) error {
-		ctx := context.Background()
-		var pl v1.HamiPodPlacement
-		if err := mgr.GetClient().Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &pl); err != nil {
-			return fmt.Errorf("failed to get placement %s/%s: %w", namespace, name, err)
-		}
-
-		now := metav1.Now()
-		pl.Status.Phase = phase
-		pl.Status.Message = message
-		pl.Status.ConsumedAt = &now
-
-		if len(matchedPod) > 0 && matchedPod[0].PodName != "" {
-			pl.Status.MatchedPodName = matchedPod[0].PodName
-
-			klog.InfoS("[MATCHED_POD_STATUS] Updated Placement with matched Pod name",
-				"placement", namespace+"/"+name,
-				"matchedPodName", matchedPod[0].PodName)
-		}
-
-		if err := mgr.GetClient().Status().Update(ctx, &pl); err != nil {
-			return fmt.Errorf("failed to update placement status for %s/%s: %w", namespace, name, err)
-		}
-
-		klog.InfoS("Updated HamiPodPlacement CRD status via observation cache",
-			"namespace", namespace,
-			"name", name,
-			"phase", phase,
-			"message",
-			message,
-			"reqID",
-			pl.Spec.ReqID)
-
-		consumedInfo, exists := cache.GetReqIDConsumptionInfo(pl.Spec.ReqID)
-		if exists {
-			cache.MarkReqIDConsumed(
-				pl.Spec.ReqID,
-				namespace,
-				name,
-				consumedInfo.PodNamespace,
-				consumedInfo.PodName,
-				phase,
-			)
-			klog.V(3).InfoS("Synced ReqID consumption status with CRD phase",
-				"reqID", pl.Spec.ReqID,
-				"phase", phase)
-		}
-
-		return nil
-	}
-
-	obsCache.StartObserver(10*time.Second, 60, statusUpdater)
-	setupLog.Info("Observation cache monitor started - will auto-detect pod deployment and update CRD status")
 
 	reconciler := &controller.PlacementReconciler{
 		Client:       mgr.GetClient(),
@@ -315,6 +258,10 @@ func main() {
 	}
 	webhookStarted := func() healthz.Checker { return mgr.GetWebhookServer().StartedChecker() }
 	if err := mgr.AddReadyzCheck("webhook", webhookReadyCheck(certsReady, webhookStarted)); err != nil {
+		log.Fatal(err)
+	}
+
+	if err := mgr.AddReadyzCheck("placements", reconciler.ReadyCheck(mgr.Elected())); err != nil {
 		log.Fatal(err)
 	}
 

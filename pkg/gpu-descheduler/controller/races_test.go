@@ -47,6 +47,7 @@ func TestRefusedEvictionIsNotRetried(t *testing.T) {
 			},
 		}).Build()
 	r := &PlacementReconciler{Client: c, Cache: cache.NewPlacementCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults}
+	r.readyAt.Store(1)
 	key := types.NamespacedName{Namespace: "default", Name: "pdb"}
 	for i := 0; i < 3; i++ {
 		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
@@ -59,34 +60,5 @@ func TestRefusedEvictionIsNotRetried(t *testing.T) {
 	}
 	if got.Status.Phase != "Failed" || evictions != 1 {
 		t.Fatalf("phase %q after %d evictions, want Failed after 1", got.Status.Phase, evictions)
-	}
-}
-
-// The evicted Pod still matches the selector while it terminates. The Pod
-// watch must not record it as the replacement.
-func TestTerminatingPodIsNotTakenForReplacement(t *testing.T) {
-	obs := cache.InitGlobalObservationCache(nil)
-	pl := &placementv1.HamiPodPlacement{
-		ObjectMeta: metav1.ObjectMeta{Name: "move", Namespace: "default"},
-		Spec: placementv1.HamiPodPlacementSpec{
-			ReqID:       "move-req",
-			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "move"}},
-		},
-	}
-	obs.Add(pl, "default", "")
-	t.Cleanup(func() { obs.Remove("default", "move") })
-	r := &PlacementReconciler{}
-
-	now := metav1.Now()
-	old := podWithLabels("move-old", map[string]string{"app": "move"})
-	old.DeletionTimestamp = &now
-	r.findPlacementsForPod(context.Background(), old)
-	if o, _ := obs.Get("default", "move"); o.PodName != "" {
-		t.Fatalf("terminating Pod recorded as replacement: %q", o.PodName)
-	}
-
-	r.findPlacementsForPod(context.Background(), podWithLabels("move-new", map[string]string{"app": "move"}))
-	if o, _ := obs.Get("default", "move"); o.PodName != "move-new" {
-		t.Fatalf("replacement not recorded: %q", o.PodName)
 	}
 }

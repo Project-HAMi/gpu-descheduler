@@ -3,6 +3,11 @@ package cache
 import (
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
 )
 
 func withTimeout(t *testing.T, name string, f func()) {
@@ -32,4 +37,27 @@ func TestCleanupOfExpiredReqIDsReturns(t *testing.T) {
 			t.Error("expired ReqID still present")
 		}
 	})
+}
+
+// Nothing reconciles the placement between the refused Pod and the next one.
+func TestAbandonedPlacementIsOfferedAgain(t *testing.T) {
+	pl := &placementv1.HamiPodPlacement{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "default"}, Spec: placementv1.HamiPodPlacementSpec{ReqID: "abandoned"}}
+	GetGlobalCache().AddOrUpdate(pl)
+	t.Cleanup(func() { GetGlobalCache().Clear(); UnmarkReqIDConsumed("abandoned") })
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}
+	for range 2 {
+		if _, ok := FindPlacementForPod(pod); !ok {
+			t.Fatal("not offered")
+		}
+		if _, ok := FindPlacementForPod(pod); ok {
+			t.Fatal("offered while the Pod may still appear")
+		}
+		info := consumedReqIDs["abandoned"]
+		info.ConsumedAt = time.Now().Add(-2 * admissionGrace)
+		consumedReqIDs["abandoned"] = info
+	}
+	MarkReqIDConsumed("abandoned", "default", "p", "default", "pod", "Matched")
+	if _, ok := FindPlacementForPod(pod); ok {
+		t.Fatal("offered although its Pod exists")
+	}
 }

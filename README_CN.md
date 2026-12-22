@@ -90,7 +90,9 @@ CRD 在 `chart/templates/crd/hamipodplacement.yaml`，chart 会自动安装。�
 kubectl apply -f chart/templates/crd/hamipodplacement.yaml
 ```
 
-一个 placement 只给一个 Pod 用。这个 Pod 必须使用 `schedulerName: hami-scheduler`，并匹配 `podSelector`。多个 placement 匹配同一个 Pod 时，使用最早创建的那个。placement 的 status 会记录它已被使用，所以重启后也不会再给别的 Pod 用。
+一个 placement 只给一个 Pod 用。这个 Pod 必须使用 `schedulerName: hami-scheduler`，并匹配 `podSelector`。多个 placement 匹配同一个 Pod 时，使用最早创建的那个。placement 的 status 和 Pod 上的注解 `hami.placement.com/placement-ref` 会记录它已被使用，所以重启后也不会再给别的 Pod 用。
+
+如果 Pod 在同一请求的后续阶段被拒绝，比如被配额拒绝，placement 会在一分钟后重新可用。如果创建 Pod 时目标 GPU 已不存在，Pod 会在不使用 placement 的情况下创建，客户端会收到警告。
 
 ```yaml
 apiVersion: scheduling.hami.placement.com/v1

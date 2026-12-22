@@ -4,8 +4,12 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -22,9 +26,11 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -37,7 +43,13 @@ type PlacementReconciler struct {
 	ClusterState *clusterstate.ClusterState
 	// ReadHAMi reads the settings of the running HAMi scheduler.
 	ReadHAMi func(context.Context) (defrag.HAMi, error)
+	// readyAt is when ReadyCheck passed, in Unix nanoseconds, 0 before that.
+	readyAt atomic.Int64
 }
+
+// webhookDelay is how long the API server may take to send Pods to this process
+// once it is ready.
+const webhookDelay = 5 * time.Second
 
 func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var pl placementv1.HamiPodPlacement
@@ -59,131 +71,36 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		"reqID", pl.Spec.ReqID,
 		"phase", pl.Status.Phase)
 
-	if cache.IsReqIDConsumed(pl.Spec.ReqID) {
-		consumedInfo, _ := cache.GetReqIDConsumptionInfo(pl.Spec.ReqID)
-
-		if consumedInfo.PlacementUID != "" && consumedInfo.PlacementUID != pl.UID && consumedInfo.PlacementNS == pl.Namespace && consumedInfo.PlacementName == pl.Name {
-			return r.fail(ctx, &pl, fmt.Sprintf("ReqID %s was already used by a deleted placement with this name", pl.Spec.ReqID))
-		}
-		if consumedInfo.PlacementNS == pl.Namespace && consumedInfo.PlacementName == pl.Name {
-			klog.V(3).InfoS("Placement with consumed ReqID is being reconciled, checking for configuration drift",
-				"reqID", pl.Spec.ReqID,
-				"currentPhase", pl.Status.Phase,
-				"consumedPhase", consumedInfo.Phase)
-
-			// The webhook drops a placement from the cache when it is consumed,
-			// so compare the generation recorded at that point instead.
-			if consumedInfo.Generation != 0 && pl.Generation != consumedInfo.Generation && pl.Status.Phase != "Failed" {
-				klog.ErrorS(nil, "Configuration drift detected! Attempting to modify already-consumed placement",
-					"reqID", pl.Spec.ReqID,
-					"placement", pl.Namespace+"/"+pl.Name,
-					"consumedBy", consumedInfo.PodNamespace+"/"+consumedInfo.PodName,
-					"action", "Rejecting modification and marking as Failed")
-
-				pl.Status.Phase = "Failed"
-				pl.Status.Message = fmt.Sprintf(
-					"Configuration modification rejected: ReqID %s was already consumed by Pod %s/%s at %v. "+
-						"To apply new configuration, create a new HamiPodPlacement with a different ReqID.",
-					pl.Spec.ReqID,
-					consumedInfo.PodNamespace,
-					consumedInfo.PodName,
-					consumedInfo.ConsumedAt.Format(time.RFC3339),
-				)
-
-				if err := r.Status().Update(ctx, &pl); err != nil {
-					klog.ErrorS(err, "Failed to update placement status after config drift detection",
-						"name", req.Name)
-					return ctrl.Result{}, err
-				}
-
-				cache.MarkReqIDConsumed(
-					pl.Spec.ReqID,
-					pl.Namespace,
-					pl.Name,
-					consumedInfo.PodNamespace,
-					consumedInfo.PodName,
-					"Failed",
-				)
-
-				return ctrl.Result{}, nil
-			}
-
-			if consumedInfo.Phase == "Observing" {
-				if pl.Status.Phase == "Failed" || pl.Status.Phase == "Completed" {
-					klog.InfoS("Placement reached terminal state while observing, updating consumed phase",
-						"reqID", pl.Spec.ReqID,
-						"placementPhase", pl.Status.Phase,
-						"previousConsumedPhase", consumedInfo.Phase)
-
-					cache.MarkReqIDConsumed(
-						pl.Spec.ReqID,
-						pl.Namespace,
-						pl.Name,
-						consumedInfo.PodNamespace,
-						consumedInfo.PodName,
-						pl.Status.Phase,
-					)
-
-					klog.V(4).InfoS("Placement in terminal state, stopping observation",
-						"reqID", pl.Spec.ReqID,
-						"phase", pl.Status.Phase)
-					return ctrl.Result{}, nil
-				}
-
-				klog.V(4).InfoS("Placement is being observed, skipping validation",
-					"reqID", pl.Spec.ReqID)
-				// Record the consumption in the API, so a restart cannot
-				// offer the placement to another Pod.
-				if pl.Status.ConsumedAt == nil {
-					consumedAt := metav1.NewTime(consumedInfo.ConsumedAt)
-					pl.Status.ConsumedAt = &consumedAt
-					if err := r.Status().Update(ctx, &pl); err != nil {
-						return ctrl.Result{}, err
-					}
-				}
-				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
-			}
-
-			klog.V(4).InfoS("Placement in terminal state, no further action needed",
-				"reqID", pl.Spec.ReqID,
-				"phase", consumedInfo.Phase)
-			return ctrl.Result{}, nil
-		} else {
-			klog.V(2).InfoS("ReqID consumed by different placement, this might be a duplicate ReqID error",
-				"currentPlacement", pl.Namespace+"/"+pl.Name,
-				"originalPlacement", consumedInfo.PlacementNS+"/"+consumedInfo.PlacementName,
-				"reqID", pl.Spec.ReqID)
-
-			pl.Status.Phase = "Failed"
-			pl.Status.Message = fmt.Sprintf(
-				"Duplicate ReqID detected: %s is already used by placement %s/%s",
-				pl.Spec.ReqID,
-				consumedInfo.PlacementNS,
-				consumedInfo.PlacementName,
-			)
-
-			if err := r.Status().Update(ctx, &pl); err != nil {
-				klog.ErrorS(err, "Failed to update placement status for duplicate ReqID",
-					"name", req.Name)
-				return ctrl.Result{}, err
-			}
-
-			return ctrl.Result{}, nil
-		}
+	pod, err := r.placedPod(ctx, &pl)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	info, used := cache.GetReqIDConsumptionInfo(pl.Spec.ReqID)
+	if pod == nil && used && info.Abandoned() {
+		cache.UnmarkReqIDConsumed(pl.Spec.ReqID)
+		used = false
+	}
+	switch {
+	case !used:
+	case info.PlacementNS != pl.Namespace || info.PlacementName != pl.Name:
+		return r.fail(ctx, &pl, fmt.Sprintf("Duplicate ReqID detected: %s is already used by placement %s/%s", pl.Spec.ReqID, info.PlacementNS, info.PlacementName))
+	case info.PlacementUID != "" && info.PlacementUID != pl.UID:
+		return r.fail(ctx, &pl, fmt.Sprintf("ReqID %s was already used by a deleted placement with this name", pl.Spec.ReqID))
+	case info.Generation != 0 && info.Generation != pl.Generation:
+		return r.fail(ctx, &pl, fmt.Sprintf(
+			"Configuration modification rejected: ReqID %s was already consumed by Pod %s/%s at %v. "+
+				"To apply new configuration, create a new HamiPodPlacement with a different ReqID.",
+			pl.Spec.ReqID, info.PodNamespace, info.PodName, info.ConsumedAt.Format(time.RFC3339)))
+	}
+	if pod != nil {
+		return ctrl.Result{}, r.track(ctx, &pl, pod)
 	}
 
 	// The in-memory record is gone after a restart or its TTL, but the status
-	// still shows the consumption. Rebuild the record instead of offering the
-	// placement again.
+	// still shows the consumption.
 	if consumedInStatus(&pl) {
-		phase := "Observing"
-		if pl.Status.Phase == "Matched" || pl.Status.Phase == "Completed" || pl.Status.Phase == "PartiallyCompleted" || pl.Status.Phase == "Failed" {
-			phase = pl.Status.Phase
-		}
-		cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pl.Namespace, pl.Status.MatchedPodName, phase)
+		cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pl.Namespace, pl.Status.MatchedPodName, pl.Status.Phase)
 		r.Cache.Delete(pl.Namespace, pl.Name)
-		klog.V(3).InfoS("Placement already consumed according to its status, not offering it again",
-			"reqID", pl.Spec.ReqID, "placement", pl.Namespace+"/"+pl.Name, "phase", pl.Status.Phase)
 		return ctrl.Result{}, nil
 	}
 
@@ -201,8 +118,6 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if pl.Spec.EvictPod != "" && pl.Status.Phase == "Failed" {
 		return ctrl.Result{}, nil
 	}
-
-	r.Cache.AddOrUpdate(&pl)
 
 	if r.ClusterState == nil || !r.ClusterState.IsReady() {
 		klog.V(3).InfoS("Cluster state not ready, skipping validation")
@@ -266,6 +181,8 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			"phase", status.Phase,
 			"message", status.Message)
 	}
+	// The cache offers a Failed placement to no Pod.
+	r.Cache.AddOrUpdate(&pl)
 
 	return ctrl.Result{}, nil
 }
@@ -282,6 +199,84 @@ func (r *PlacementReconciler) fail(ctx context.Context, pl *placementv1.HamiPodP
 	}
 	r.Cache.Delete(pl.Namespace, pl.Name)
 	return ctrl.Result{}, nil
+}
+
+// placedPod returns the Pod that was created with the placement. It returns nil
+// for a placement that is done.
+func (r *PlacementReconciler) placedPod(ctx context.Context, pl *placementv1.HamiPodPlacement) (*corev1.Pod, error) {
+	if pl.Status.Phase == "Completed" || (pl.Status.Phase == "Failed" && consumedInStatus(pl)) {
+		return nil, nil
+	}
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(pl.Namespace), client.UnsafeDisableDeepCopy); err != nil {
+		return nil, err
+	}
+	for i := range pods.Items {
+		if pods.Items[i].Annotations[cache.PlacementRefAnnotation] == cache.PlacementRef(pl) {
+			return &pods.Items[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// track follows the Pod until it runs.
+func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPodPlacement, pod *corev1.Pod) error {
+	phase, message := "Matched", fmt.Sprintf("Pod %s was created with this placement", pod.Name)
+	if running(pod) {
+		phase, message = "Completed", fmt.Sprintf("Pod %s is running on node %s", pod.Name, pod.Spec.NodeName)
+	}
+	if pl.Status.Phase != phase || pl.Status.MatchedPodName != pod.Name {
+		pl.Status.Phase, pl.Status.Message, pl.Status.MatchedPodName = phase, message, pod.Name
+		if pl.Status.ConsumedAt == nil {
+			pl.Status.ConsumedAt = ptr.To(metav1.Now())
+		}
+		if err := r.Status().Update(ctx, pl); err != nil {
+			return err
+		}
+		klog.InfoS("Updated placement status", "placement", klog.KObj(pl), "phase", phase, "pod", klog.KObj(pod))
+	}
+	cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, phase)
+	r.Cache.Delete(pl.Namespace, pl.Name)
+	return nil
+}
+
+func running(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodRunning &&
+		slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		})
+}
+
+// ReadyCheck fails until this process is the leader and offers every placement
+// that waits for a Pod, so the webhook gets no Pod it could not match. It gives
+// up after a minute, because the HAMi scheduler may be down.
+func (r *PlacementReconciler) ReadyCheck(elected <-chan struct{}) healthz.Checker {
+	electedAt := sync.OnceValue(time.Now)
+	return func(req *http.Request) error {
+		if r.readyAt.Load() != 0 {
+			return nil
+		}
+		select {
+		case <-elected:
+		default:
+			return stderrors.New("not the leader yet")
+		}
+		if time.Since(electedAt()) < time.Minute {
+			var all placementv1.HamiPodPlacementList
+			if err := r.List(req.Context(), &all); err != nil {
+				return err
+			}
+			for i := range all.Items {
+				pl := &all.Items[i]
+				_, offered := r.Cache.Get(pl.Namespace, pl.Name)
+				if (pl.Status.Phase == "Pending" || pl.Status.Phase == "EvictingOldPod") && !offered && !cache.IsReqIDConsumed(pl.Spec.ReqID) {
+					return fmt.Errorf("placement %s/%s is not offered yet", pl.Namespace, pl.Name)
+				}
+			}
+		}
+		r.readyAt.Store(time.Now().UnixNano())
+		return nil
+	}
 }
 
 // otherWithReqID returns an older placement that uses the same ReqID, unless it
@@ -384,6 +379,11 @@ func (r *PlacementReconciler) evict(ctx context.Context, pl *placementv1.HamiPod
 			return ctrl.Result{}, err
 		}
 	}
+	// The replacement can arrive as soon as the Pod terminates.
+	r.Cache.AddOrUpdate(pl)
+	if readyAt := r.readyAt.Load(); pod.DeletionTimestamp == nil && (readyAt == 0 || time.Since(time.Unix(0, readyAt)) < webhookDelay) {
+		return ctrl.Result{RequeueAfter: time.Second}, nil // it would miss the webhook
+	}
 	if pod.DeletionTimestamp == nil {
 		// The Pod keeps its own grace period.
 		eviction := &policyv1.Eviction{
@@ -437,51 +437,13 @@ func (r *PlacementReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// findPlacementsForPod finds matching Placements and updates ObservationCache when Pod is created/updated
-// Only processes the first Placement with empty PodName (matches user requirement: find only the first one)
-func (r *PlacementReconciler) findPlacementsForPod(ctx context.Context, obj client.Object) []reconcile.Request {
-	pod, ok := obj.(*corev1.Pod)
+// findPlacementsForPod returns the placement the Pod was created with.
+func (r *PlacementReconciler) findPlacementsForPod(_ context.Context, pod client.Object) []reconcile.Request {
+	name, _, ok := strings.Cut(pod.GetAnnotations()[cache.PlacementRefAnnotation], "/")
 	if !ok {
-		klog.V(4).InfoS("[POD_WATCH] Object is not a Pod, skipping")
 		return nil
 	}
-
-	if pod.Name == "" {
-		klog.V(4).InfoS("[POD_WATCH] Pod has empty name, skipping",
-			"namespace", pod.Namespace)
-		return nil
-	}
-
-	// The evicted Pod still matches the selector while it terminates, and
-	// it must not be taken for its replacement.
-	if pod.DeletionTimestamp != nil {
-		return nil
-	}
-
-	obsCache := cache.GetGlobalObservationCache()
-	if obsCache == nil {
-		klog.V(4).InfoS("[POD_WATCH] Observation cache not initialized")
-		return nil
-	}
-
-	placementNS, placementName, found := obsCache.FindFirstEmptyPodNamePlacement(
-		pod.Namespace,
-		pod.Labels,
-	)
-
-	if !found {
-		return nil
-	}
-
-	updated := obsCache.UpdatePodName(placementNS, placementName, pod.Name)
-	if updated {
-		klog.InfoS("✅ [POD_WATCH_SUCCESS] Successfully updated Pod name via Controller watch",
-			"pod", pod.Namespace+"/"+pod.Name,
-			"placement", placementNS+"/"+placementName,
-			"podLabels", pod.Labels)
-	}
-
-	return nil
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: pod.GetNamespace(), Name: name}}}
 }
 
 // StartClusterStateSync starts the cluster state sync goroutine, should be called before manager.Start()

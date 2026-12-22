@@ -3,8 +3,10 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -56,7 +58,7 @@ func newEvictionEnv(t *testing.T, objs ...client.Object) *evictionEnv {
 				return c.Delete(ctx, pod)
 			},
 			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-				if phase := obj.(*placementv1.HamiPodPlacement).Status.Phase; e.failStatus != "" && phase == e.failStatus {
+				if pl, ok := obj.(*placementv1.HamiPodPlacement); ok && e.failStatus != "" && pl.Status.Phase == e.failStatus {
 					e.failStatus = ""
 					return apierrors.NewServiceUnavailable("try again")
 				}
@@ -64,12 +66,9 @@ func newEvictionEnv(t *testing.T, objs ...client.Object) *evictionEnv {
 			},
 		}).Build()
 	e.r = &PlacementReconciler{Client: e.client, Cache: cache.InitGlobalCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults}
-	cache.InitGlobalObservationCache(nil)
+	e.r.readyAt.Store(1)
 	t.Cleanup(func() {
 		cache.GetGlobalCache().Clear()
-		for _, o := range cache.GetGlobalObservationCache().ListAll() {
-			cache.GetGlobalObservationCache().Remove(o.Placement.Namespace, o.Placement.Name)
-		}
 		for _, info := range cache.ListAllConsumedReqIDs() {
 			cache.UnmarkReqIDConsumed(info.ReqID)
 		}
@@ -117,8 +116,8 @@ func TestEvictionKeepsGraceAndNamesThePod(t *testing.T) {
 	if _, err := e.reconcile("move"); err != nil {
 		t.Fatal(err)
 	}
-	if len(e.evicted) != 1 {
-		t.Fatalf("%d evictions, want 1", len(e.evicted))
+	if len(e.evicted) != 1 || !e.offered("web") {
+		t.Fatalf("%d evictions, want 1, offered to the replacement %v", len(e.evicted), e.offered("web"))
 	}
 	if o := e.evicted[0].DeleteOptions; o.GracePeriodSeconds != nil || o.Preconditions == nil || *o.Preconditions.UID != pod.UID {
 		t.Fatalf("delete options %+v, want the Pod's UID and no grace period", o)
@@ -141,6 +140,31 @@ func TestInterruptedEvictionIsRepeated(t *testing.T) {
 	if _, err := e.reconcile("move"); err != nil || len(e.evicted) != 1 {
 		t.Fatalf("%d evictions, error %v, want 1", len(e.evicted), err)
 	}
+}
+
+// The replacement of a Pod evicted before the webhook answers would miss its placement.
+func TestEvictionWaitsForTheWebhook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pl := movePlacement("move", "move-1", "old", "web")
+		pl.Status.Phase = "EvictingOldPod"
+		e := newEvictionEnv(t, pl, oldPod("old", "web", time.Hour))
+		e.r.readyAt.Store(0)
+		elected := make(chan struct{})
+		close(elected)
+		ready := e.r.ReadyCheck(elected)
+		for _, step := range []struct {
+			wait    time.Duration
+			evicted int
+		}{{0, 0}, {time.Second, 0}, {webhookDelay, 1}} {
+			time.Sleep(step.wait)
+			if _, err := e.reconcile("move"); err != nil || len(e.evicted) != step.evicted {
+				t.Fatalf("after %v: %d evictions, error %v", step.wait, len(e.evicted), err)
+			}
+			if err := ready(httptest.NewRequest("GET", "/readyz", nil)); err != nil {
+				t.Fatalf("the waiting eviction keeps the webhook from getting ready: %v", err)
+			}
+		}
+	})
 }
 
 func TestRefusedEvictionIsReportedAfterAFailedWrite(t *testing.T) {

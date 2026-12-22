@@ -7,6 +7,11 @@ tests:
       - equal:
           path: spec.replicas
           value: 1
+  - it: never runs two Pods, also during an upgrade
+    asserts:
+      - equal:
+          path: spec.strategy
+          value: {type: Recreate}
   - it: refuses more than one replica
     set:
       replicaCount: 2

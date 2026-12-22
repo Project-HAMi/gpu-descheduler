@@ -74,27 +74,3 @@ func TestConsumedPlacementIsNotOfferedAgainWithoutRecord(t *testing.T) {
 		})
 	}
 }
-
-// A consumption the webhook recorded in memory is written to the status, so
-// it survives a restart.
-func TestConsumptionIsWrittenToStatus(t *testing.T) {
-	pl := &placementv1.HamiPodPlacement{
-		ObjectMeta: metav1.ObjectMeta{Name: "observed", Namespace: "default", Generation: 1},
-		Spec: placementv1.HamiPodPlacementSpec{
-			ReqID: "observed-req", NodeName: "k8s-node01", GPUDevices: []string{"gpu-0"},
-			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "observed"}},
-		},
-		Status: placementv1.HamiPodPlacementStatus{Phase: "Pending"},
-	}
-	cache.MarkReqIDConsumed("observed-req", "default", "observed", "default", "", "Observing")
-	t.Cleanup(func() { cache.UnmarkReqIDConsumed("observed-req") })
-	c, _ := reconcileTwice(t, pl)
-
-	var got placementv1.HamiPodPlacement
-	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pl), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.ConsumedAt == nil {
-		t.Fatal("consumedAt not written")
-	}
-}
