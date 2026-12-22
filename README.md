@@ -172,7 +172,7 @@ kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/defrag/plans
 ```
 
-Only Pods with the label `hami.io/defrag-opt-in: "true"` are considered for a restart. A Pod stays where it is when its replacement might not come up: in a namespace with a GPU quota or an exceeded quota, on a node that has less CPU or memory than its Pods request, in a StatefulSet with a lower ordinal that is not ready or an update that is not rolled out, or in a Job without `completions`, with `backoffLimitPerIndex` or without retries left. The other limits are under `defrag` in [chart/values.yaml](chart/values.yaml).
+By default only Pods with the label `hami.io/defrag-opt-in: "true"` are considered for a restart, `defrag.podSelector` changes that. Set it in the Pod template of workloads that tolerate a restart. For a Job each restart counts as described under [Eviction](#eviction). A Pod stays where it is when its replacement might not come up: in a namespace with a GPU quota or an exceeded quota, on a node that has less CPU or memory than its Pods request, in a StatefulSet with a lower ordinal that is not ready or an update that is not rolled out, or in a Job without `completions`, with `backoffLimitPerIndex` or without retries left. The other limits are under `defrag` in [chart/values.yaml](chart/values.yaml).
 
 A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the blocked Pods without one. Blocked Pods the planner cannot judge are in neither list, for example with a PersistentVolumeClaim, host ports, required Pod affinity or a GPU quota in their namespace.
 
@@ -185,7 +185,7 @@ A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the bl
 
 With `defrag.mode=Execute` the descheduler also restarts the Pods. It creates a `HamiPodPlacement` for one Pod, waits until the replacement runs on its new GPU and then plans again, so that a plan of several moves is checked before each of them. The Pod gets a `Descheduled` event.
 
-The freed GPU is not reserved, so another Pod can take it before the blocked Pod does. HAMi's default `spread` policy makes that more likely, `binpack` less. After a failed move, or when the Pod is still blocked after `maxMovesPerPlan` moves, the blocked Pod gets a `DefragAborted` event and no Pod is moved for it until `cooldown` has passed. A Pod is never moved back.
+The freed GPU is not reserved, so another Pod can take it before the blocked Pod does. HAMi's default `spread` policy makes that more likely, `binpack` less. Set it per Pod with the annotation `hami.io/gpu-scheduler-policy: binpack`, or for the cluster with `scheduler.defaultSchedulerPolicy.gpuSchedulerPolicy=binpack` in the HAMi chart. After a failed move, or when the Pod is still blocked after `maxMovesPerPlan` moves, the blocked Pod gets a `DefragAborted` event and no Pod is moved for it until `cooldown` has passed. A Pod is never moved back.
 
 To stop, set the mode to `Disabled`. A move that is running still finishes or expires. Delete its placement only after that, because the descheduler needs it to take the GPU pin off a replacement that does not fit:
 

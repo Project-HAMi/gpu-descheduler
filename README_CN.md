@@ -172,7 +172,7 @@ kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/defrag/plans
 ```
 
-只有带 `hami.io/defrag-opt-in: "true"` 标签的 Pod 才会被考虑重启。如果替代 Pod 可能无法启动，Pod 会留在原处：命名空间有 GPU 配额或配额已超出，节点的 CPU 或内存少于其 Pod 请求的量，StatefulSet 中序号更小的 Pod 未就绪或更新尚未完成，或者 Job 没有设置 `completions`、设置了 `backoffLimitPerIndex` 或已没有重试次数。其他限制见 [chart/values.yaml](chart/values.yaml) 中的 `defrag`。
+默认只有带 `hami.io/defrag-opt-in: "true"` 标签的 Pod 才会被考虑重启，可用 `defrag.podSelector` 修改。请只在能够容忍重启的工作负载的 Pod 模板中设置它。对于 Job，每次重启的计数方式见[驱逐](#驱逐)。如果替代 Pod 可能无法启动，Pod 会留在原处：命名空间有 GPU 配额或配额已超出，节点的 CPU 或内存少于其 Pod 请求的量，StatefulSet 中序号更小的 Pod 未就绪或更新尚未完成，或者 Job 没有设置 `completions`、设置了 `backoffLimitPerIndex` 或已没有重试次数。其他限制见 [chart/values.yaml](chart/values.yaml) 中的 `defrag`。
 
 有计划的 Pod 会收到 `DefragPlanned` 事件。`unplanned` 列出没有计划的 Pod。规划器无法判断的 Pod 两处都不会列出，例如使用 PersistentVolumeClaim、host port 或必需 Pod 亲和性的 Pod，以及命名空间设有 GPU 配额的 Pod。
 
@@ -185,7 +185,7 @@ curl -s localhost:8083/api/v1/defrag/plans
 
 设置 `defrag.mode=Execute` 后，descheduler 还会重启这些 Pod。它为一个 Pod 创建 `HamiPodPlacement`，等替代 Pod 在新 GPU 上运行后重新规划，因此包含多次移动的计划在每次移动前都会重新检查。被移动的 Pod 会收到 `Descheduled` 事件。
 
-腾出的 GPU 不会被预留，其他 Pod 可能在被阻塞的 Pod 之前占用它。HAMi 默认的 `spread` 策略会增加这种可能，`binpack` 则会降低。如果移动失败，或者移动 `maxMovesPerPlan` 次后 Pod 仍被阻塞，被阻塞的 Pod 会收到 `DefragAborted` 事件，在 `cooldown` 过去之前不再为它移动 Pod。Pod 不会被移回原处。
+腾出的 GPU 不会被预留，其他 Pod 可能在被阻塞的 Pod 之前占用它。HAMi 默认的 `spread` 策略会增加这种可能，`binpack` 则会降低。可以用注解 `hami.io/gpu-scheduler-policy: binpack` 为单个 Pod 设置，或在 HAMi chart 中用 `scheduler.defaultSchedulerPolicy.gpuSchedulerPolicy=binpack` 为整个集群设置。如果移动失败，或者移动 `maxMovesPerPlan` 次后 Pod 仍被阻塞，被阻塞的 Pod 会收到 `DefragAborted` 事件，在 `cooldown` 过去之前不再为它移动 Pod。Pod 不会被移回原处。
 
 要停止，请把模式设为 `Disabled`。正在进行的移动仍会完成或过期。请在那之后再删除 placement，因为当替代 Pod 放不下时，descheduler 需要它来移除 GPU 绑定：
 
