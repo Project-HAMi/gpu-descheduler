@@ -44,7 +44,7 @@ args:
 # Finds Pods that no GPU has room for although enough memory is free in total,
 # and the restarts that would make room.
 defrag:
-  mode: Disabled             # Disabled | DryRun (report plans, move nothing)
+  mode: Disabled             # Disabled | DryRun (report plans, move nothing) | Execute (evict Pods)
   interval: 1m
   minPending: 2m             # plan only for Pods blocked this long
   maxMovesPerPlan: 1         # 1 to 3, a higher number searches longer
@@ -55,7 +55,7 @@ defrag:
     matchLabels:
       hami.io/defrag-opt-in: "true"
   minPodAge: 10m             # leave Pods alone that are Ready for less
-  cooldown: 30m              # per workload, after a move
+  cooldown: 30m              # per workload after a move, at least 10m with Execute
 
 # ============================================================
 # Resource Limits

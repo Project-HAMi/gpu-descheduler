@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,12 +28,14 @@ import (
 	"gpu-descheduler/pkg/gpu-descheduler/uuidkey"
 
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -50,9 +53,17 @@ type PlacementReconciler struct {
 	ClusterState *clusterstate.ClusterState
 	// ReadHAMi reads the settings of the running HAMi scheduler.
 	ReadHAMi func(context.Context) (defrag.HAMi, error)
+	Recorder events.EventRecorder
 	// readyAt is when ReadyCheck passed, in Unix nanoseconds, 0 before that.
 	readyAt atomic.Int64
 }
+
+var evictedPods = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "hami_descheduler_pods_evicted_total",
+	Help: "Evictions for placements that the API server accepted (evicted) or refused, by who made the placement (manual, defrag).",
+}, []string{"result", "trigger"})
+
+func init() { metrics.Registry.MustRegister(evictedPods) }
 
 // webhookDelay is how long the API server may take to send Pods to this process
 // once it is ready.
@@ -105,7 +116,10 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			pl.Spec.ReqID, info.PodNamespace, info.PodName, info.ConsumedAt.Format(time.RFC3339)))
 	}
 	if pod != nil {
-		return ctrl.Result{}, r.track(ctx, &pl, pod)
+		if err := r.track(ctx, &pl, pod); err != nil || pl.Status.Phase != "Matched" || pl.Spec.EvictPod == "" || pl.Status.EvictedAt != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil // nothing else looks for the end of the old Pod
 	}
 
 	// The in-memory record is gone after a restart or its TTL, but the status
@@ -274,6 +288,11 @@ func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPod
 	if err != nil {
 		return err
 	}
+	// The replacement of a Deployment comes while the old Pod terminates.
+	gone := old == nil && pl.Spec.EvictPod != "" && pl.Status.EvictedAt == nil
+	if gone {
+		pl.Status.EvictedAt = ptr.To(metav1.Now())
+	}
 	phase, reason, message := "Matched", "", fmt.Sprintf("Pod %s was created with this placement", pod.Name)
 	if old != nil && old.DeletionTimestamp == nil {
 		phase, message = "Failed", fmt.Sprintf("Pod %s used the placement before Pod %s was evicted", pod.Name, old.Name)
@@ -290,7 +309,7 @@ func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPod
 	// First, so that a failed write offers the placement to no other Pod.
 	cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, phase)
 	r.Cache.Delete(pl.Namespace, pl.Name)
-	if pl.Status.Phase != phase || pl.Status.MatchedPodName != pod.Name {
+	if gone || pl.Status.Phase != phase || pl.Status.MatchedPodName != pod.Name {
 		pl.Status.Phase, pl.Status.Reason, pl.Status.Message, pl.Status.MatchedPodName = phase, reason, message, pod.Name
 		if pl.Status.ConsumedAt == nil {
 			pl.Status.ConsumedAt = ptr.To(metav1.Now())
@@ -553,13 +572,23 @@ func (r *PlacementReconciler) evict(ctx context.Context, pl *placementv1.HamiPod
 			DeleteOptions: &metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(pod.UID))},
 		}
 		err := r.SubResource("eviction").Create(ctx, pod, eviction)
+		trigger := "manual"
+		if pl.Labels[defrag.PlanLabel] != "" {
+			trigger = "defrag"
+		}
 		var answer errors.APIStatus
 		switch {
 		case err == nil, errors.IsNotFound(err), errors.IsConflict(err):
 		case !stderrors.As(err, &answer), errors.IsTimeout(err), errors.IsServerTimeout(err), errors.IsServiceUnavailable(err), errors.IsUnexpectedServerError(err):
 			return ctrl.Result{}, err // the eviction may have happened
 		default:
+			evictedPods.WithLabelValues("refused", trigger).Inc()
 			return r.fail(ctx, pl, fmt.Sprintf("Failed to evict old pod %s: %v", pod.Name, err))
+		}
+		if err == nil {
+			evictedPods.WithLabelValues("evicted", trigger).Inc()
+			r.Recorder.Eventf(pod, pl, corev1.EventTypeNormal, "Descheduled", "Evicting", "Evicted for HamiPodPlacement %s, its target is %s on node %s",
+				pl.Name, strings.Join(pl.Spec.GPUDevices, ", "), pl.Spec.NodeName)
 		}
 		klog.InfoS("Evicted the old Pod", "pod", klog.KObj(pod), "uid", pod.UID, "placement", klog.KObj(pl))
 	}

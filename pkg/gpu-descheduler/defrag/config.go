@@ -15,6 +15,7 @@ import (
 const (
 	ModeDisabled = "Disabled"
 	ModeDryRun   = "DryRun"
+	ModeExecute  = "Execute"
 )
 
 // Config is the chart's defrag values.
@@ -40,15 +41,19 @@ func ParseConfig(flag string) (Config, error) {
 	switch c.Mode {
 	case "", ModeDisabled:
 		return Config{Mode: ModeDisabled}, nil
-	case ModeDryRun:
+	case ModeDryRun, ModeExecute:
 	default:
-		return c, fmt.Errorf("mode %q is not supported, use %s or %s", c.Mode, ModeDisabled, ModeDryRun)
+		return c, fmt.Errorf("mode %q is not supported, use %s, %s or %s", c.Mode, ModeDisabled, ModeDryRun, ModeExecute)
 	}
 	if c.Interval.Duration < time.Second {
 		return c, errors.New("interval must be at least 1s")
 	}
 	if c.MinPending.Duration < 0 || c.MinPodAge.Duration < 0 || c.Cooldown.Duration < 0 {
 		return c, errors.New("minPending, minPodAge and cooldown must not be negative")
+	}
+	// The placements within the cooldown tell which moves failed.
+	if c.Mode == ModeExecute && c.Cooldown.Duration < 2*moveTimeout {
+		return c, fmt.Errorf("cooldown must be at least %s in mode %s", 2*moveTimeout, ModeExecute)
 	}
 	if c.MaxMovesPerPlan < 1 || c.MaxMovesPerPlan > 3 {
 		return c, errors.New("maxMovesPerPlan must be 1, 2 or 3")

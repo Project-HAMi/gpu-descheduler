@@ -30,7 +30,7 @@ func NewPlacement(ctx context.Context, c kubernetes.Interface, pod *corev1.Pod, 
 	return &placementv1.HamiPodPlacement{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: "defrag-", Namespace: pod.Namespace,
-			Labels: map[string]string{"app.kubernetes.io/managed-by": "gpu-descheduler", "hami.io/defrag-plan": planID,
+			Labels: map[string]string{"app.kubernetes.io/managed-by": "gpu-descheduler", PlanLabel: planID,
 				ownerLabel: string(metav1.GetControllerOf(pod).UID)},
 		},
 		Spec: placementv1.HamiPodPlacementSpec{

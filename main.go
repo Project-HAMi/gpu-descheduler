@@ -230,6 +230,7 @@ func main() {
 		ReadHAMi: func(ctx context.Context) (defrag.HAMi, error) {
 			return defrag.ReadHAMi(ctx, k8sClient, schedulerNamespace, schedulerService)
 		},
+		Recorder: mgr.GetEventRecorder("gpu-descheduler"),
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to setup controller")
@@ -271,7 +272,7 @@ func main() {
 	apiMux := http.NewServeMux()
 	RegisterAllAPIHandlers(apiMux, clusterState, placementCache)
 
-	if defragConfig.Mode == defrag.ModeDryRun {
+	if defragConfig.Mode != defrag.ModeDisabled {
 		runner := &defrag.Runner{
 			Config:             defragConfig,
 			Client:             mgr.GetClient(),
@@ -281,7 +282,7 @@ func main() {
 			SchedulerService:   schedulerService,
 		}
 		if err := mgr.Add(runner); err != nil {
-			log.Fatalf("add defrag dry run: %v", err)
+			log.Fatalf("add auto-defrag: %v", err)
 		}
 		apiMux.Handle("/api/v1/defrag/plans", runner)
 	}

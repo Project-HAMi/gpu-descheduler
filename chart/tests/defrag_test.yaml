@@ -67,6 +67,34 @@ tests:
             apiGroups: ["events.k8s.io"]
             resources: ["events"]
             verbs: ["create", "patch"]
+  - it: may not create placements in dry run
+    set:
+      defrag.mode: DryRun
+    template: rbac/clusterrole.yaml
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["scheduling.hami.placement.com"]
+            resources: ["hamipodplacements"]
+            verbs: ["create"]
+  - it: may create placements and read ReplicaSets to execute
+    set:
+      defrag.mode: Execute
+    template: rbac/clusterrole.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["scheduling.hami.placement.com"]
+            resources: ["hamipodplacements"]
+            verbs: ["create"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["replicasets"]
+            verbs: ["get"]
   - it: may read only HAMi's device config, also without auto-defrag
     template: rbac/hami-config.yaml
     documentIndex: 0
