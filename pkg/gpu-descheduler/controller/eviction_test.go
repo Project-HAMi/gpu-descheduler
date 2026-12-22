@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -151,7 +152,18 @@ func TestEvictionWaitsForTheWebhook(t *testing.T) {
 		e.r.readyAt.Store(0)
 		elected := make(chan struct{})
 		close(elected)
-		ready := e.r.ReadyCheck(elected)
+		down := errors.New("no certificate")
+		ready := e.r.ReadyCheck(elected, func(*http.Request) error { return down })
+		for range 2 { // the first one offers the placement
+			if _, err := e.reconcile("move"); err != nil || len(e.evicted) != 0 {
+				t.Fatalf("%d evictions without the webhook, error %v", len(e.evicted), err)
+			}
+			if ready(httptest.NewRequest("GET", "/readyz", nil)) == nil {
+				t.Fatal("ready without the webhook")
+			}
+			time.Sleep(2 * webhookDelay)
+		}
+		down = nil
 		for _, step := range []struct {
 			wait    time.Duration
 			evicted int
@@ -197,7 +209,7 @@ func TestInterruptedEvictionChecksTheTargetAgain(t *testing.T) {
 }
 
 func TestUnansweredEvictionIsRepeated(t *testing.T) {
-	for _, unanswered := range []error{errors.New("connection reset"), apierrors.NewServiceUnavailable("try again")} {
+	for _, unanswered := range []error{errors.New("connection reset"), apierrors.NewServiceUnavailable("try again"), apierrors.NewGenericServerResponse(502, "create", schema.GroupResource{}, "old", "", 0, true)} {
 		e := newEvictionEnv(t, movePlacement("move", "move-1", "old", "web"), oldPod("old", "web", time.Hour))
 		e.refuse = unanswered
 		if pl, err := e.reconcile("move"); err == nil || pl.Status.Phase != "EvictingOldPod" {
@@ -284,12 +296,20 @@ func TestEvictionFollowsHAMisRules(t *testing.T) {
 		"hami.io/vgpu-devices-allocated": "GPU-1864e608-c5ce-a88f-c536-8e07b15a3743,NVIDIA,1000,0:;",
 	}
 	neighbour.Spec.NodeName = "k8s-node01"
+	sick, cordoned := node.DeepCopy(), node.DeepCopy()
+	sick.Annotations["hami.io/node-nvidia-register"] = strings.ReplaceAll(sick.Annotations["hami.io/node-nvidia-register"], `"health":true`, `"health":false`)
+	cordoned.Annotations["hami.io/device-cordon"] = "GPU-1864e608-c5ce-a88f-c536-8e07b15a3743"
+	other := func(pl *placementv1.HamiPodPlacement, _ *corev1.Pod) {
+		pl.Spec.PodSelector.MatchLabels["app"] = "other"
+	}
 	pod := oldPod("old", "web", time.Hour)
 	pod.Spec.Containers = []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Limits: gpus, Requests: gpus}}}
 
 	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, "hami-scheduler-device")
 	for name, tc := range map[string]struct {
 		objs    []client.Object
+		node    *corev1.Node
+		change  func(*placementv1.HamiPodPlacement, *corev1.Pod)
 		hami    error
 		phase   string
 		evicted int
@@ -298,10 +318,21 @@ func TestEvictionFollowsHAMisRules(t *testing.T) {
 		"shared GPU":              {objs: []client.Object{neighbour}, phase: "Failed", message: "no room"},
 		"free GPU":                {phase: "EvictingOldPod", evicted: 1},
 		"HAMi without its chart":  {objs: []client.Object{neighbour}, hami: notFound, phase: "Failed", message: "no room"},
+		"for another workload":    {change: other, phase: "EvictingOldPod", evicted: 1},
+		"unhealthy GPU":           {node: sick, change: other, phase: "Failed", message: "unhealthy or cordoned"},
+		"cordoned GPU":            {node: cordoned, change: other, phase: "Failed", message: "unhealthy or cordoned"},
+		"scheduler of its own":    {change: func(_ *placementv1.HamiPodPlacement, pod *corev1.Pod) { pod.Spec.SchedulerName = "my-hami" }, phase: "Failed", message: "uses the scheduler my-hami"},
 		"HAMi cannot be read now": {hami: errors.New("no running scheduler"), message: "Waiting to evict pod old: no running scheduler"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			objs := []client.Object{movePlacement("move", "move-1", "old", "web"), node.DeepCopy(), pod.DeepCopy()}
+			pl, old, target := movePlacement("move", "move-1", "old", "web"), pod.DeepCopy(), node.DeepCopy()
+			if tc.change != nil {
+				tc.change(pl, old)
+			}
+			if tc.node != nil {
+				target = tc.node
+			}
+			objs := []client.Object{pl, target, old}
 			for _, o := range tc.objs {
 				objs = append(objs, o.DeepCopyObject().(client.Object))
 			}

@@ -2,17 +2,20 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
+	clusterstate "gpu-descheduler/pkg/gpu-descheduler/cluster_state"
 )
 
 const pinKey = "nvidia.com/use-gpuuuid"
@@ -73,21 +76,154 @@ func TestExpiredPlacementEvictsNothing(t *testing.T) {
 	})
 }
 
-// The time of the eviction starts the cooldown of a workload whose move failed.
-func TestEvictionIsRecorded(t *testing.T) {
-	for name, wait := range map[string]time.Duration{"in time": time.Second, "expired": time.Minute} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				e := newEvictionEnv(t, expiring("old"), movedPod())
-				if got, err := e.reconcile("move"); err != nil || len(e.evicted) != 1 || got.Status.EvictedAt != nil {
-					t.Fatalf("status %+v, %d evictions, error %v", got.Status, len(e.evicted), err)
-				}
-				time.Sleep(wait)
-				if got, err := e.reconcile("move"); err != nil || got.Status.EvictedAt == nil || (got.Status.Reason == "Expired") != (name == "expired") {
-					t.Fatalf("status %+v, error %v", got.Status, err)
-				}
-			})
+// The TTL starts again once the old Pod is gone, and so does the cooldown of its workload.
+func TestTTLWaitsForTheOldPod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		old := movedPod()
+		old.Finalizers = []string{"example.com/slow"}
+		e := newEvictionEnv(t, expiring("old"), old)
+		for range 2 {
+			if got, err := e.reconcile("move"); err != nil || len(e.evicted) != 1 || got.Status.Phase != "EvictingOldPod" || got.Status.EvictedAt != nil || !e.offered("web") {
+				t.Fatalf("status %+v, %d evictions, error %v", got.Status, len(e.evicted), err)
+			}
+			time.Sleep(2 * time.Minute)
+		}
+		if err := e.client.Get(ctx, client.ObjectKeyFromObject(old), old); err != nil {
+			t.Fatal(err)
+		}
+		old.Finalizers = nil
+		if err := e.client.Update(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := e.reconcile("move"); err != nil || got.Status.Phase != "Pending" || got.Status.EvictedAt == nil {
+			t.Fatalf("status %+v, error %v", got.Status, err)
+		}
+		time.Sleep(time.Minute)
+		if got, err := e.reconcile("move"); err != nil || got.Status.Reason != "Expired" || got.Status.EvictedAt == nil {
+			t.Fatalf("status %+v, error %v", got.Status, err)
+		}
+	})
+}
+
+// An eviction that never happened must not start a cooldown.
+func TestUnsentEvictionIsNotRecorded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEvictionEnv(t, expiring("old"), movedPod())
+		e.refuse = apierrors.NewServiceUnavailable("later")
+		if _, err := e.reconcile("move"); err == nil {
+			t.Fatal("no error")
+		}
+		time.Sleep(time.Minute)
+		if got, err := e.reconcile("move"); err != nil || got.Status.Reason != "Expired" || got.Status.EvictedAt != nil {
+			t.Fatalf("status %+v, error %v", got.Status, err)
+		}
+	})
+}
+
+// A Pod of a scale-up can take the placement before the eviction.
+func TestPlacementUsedBeforeTheEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEvictionEnv(t, expiring("old"), movedPod())
+		e.r.readyAt.Store(time.Now().UnixNano())
+		if _, err := e.reconcile("move"); err != nil {
+			t.Fatal(err)
+		}
+		pod := run(e.use("scale-up", "web"))
+		time.Sleep(webhookDelay)
+		if got, err := e.reconcile("move"); err != nil || len(e.evicted) != 0 { // the Pod is not visible yet
+			t.Fatalf("status %+v, %d evictions, error %v", got.Status, len(e.evicted), err)
+		}
+		if err := e.client.Create(context.Background(), pod); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if got, err := e.reconcile("move"); err != nil || len(e.evicted) != 0 || got.Status.Phase != "Failed" || !strings.Contains(got.Status.Message, "before Pod old was evicted") {
+				t.Fatalf("status %+v, %d evictions, error %v", got.Status, len(e.evicted), err)
+			}
+		}
+	})
+}
+
+// A TTL that is added later still frees a stuck Pod, and an edit does not undo a finished move.
+func TestEditAfterThePodAppeared(t *testing.T) {
+	for _, done := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			pl := expiring("")
+			pl.Spec.TTLSeconds = 0
+			e := newEvictionEnv(t, pl)
+			if _, err := e.reconcile("move"); err != nil {
+				t.Fatal(err)
+			}
+			pod := e.use("new", "web")
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}
+			if done {
+				run(pod)
+			}
+			if err := e.client.Create(ctx, pod); err != nil {
+				t.Fatal(err)
+			}
+			got, err := e.reconcile("move")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := got.Status.Phase
+			got.Spec.TTLSeconds, got.Generation = 60, 2
+			if err := e.client.Update(ctx, got); err != nil {
+				t.Fatal(err)
+			}
+			if got, err = e.reconcile("move"); err != nil || got.Status.Phase != before {
+				t.Fatalf("status %+v, error %v", got.Status, err)
+			}
+			time.Sleep(time.Minute)
+			if got, err = e.reconcile("move"); err != nil || (got.Status.Reason == "Expired") == done || (got.Status.Phase == "Completed") != done {
+				t.Fatalf("done %v: status %+v, error %v", done, got.Status, err)
+			}
 		})
+	}
+}
+
+// The webhook must not use the GPUs of a placement that was replaced meanwhile.
+func TestReplacedPlacementIsNotOffered(t *testing.T) {
+	e := newEvictionEnv(t, movePlacement("move", "move-1", "", "web"))
+	if _, err := e.reconcile("move"); err != nil || !e.offered("web") {
+		t.Fatalf("offered %v, error %v", e.offered("web"), err)
+	}
+	pl, _ := e.reconcile("move")
+	pl.Generation = 2
+	if err := e.client.Update(context.Background(), pl); err != nil {
+		t.Fatal(err)
+	}
+	e.r.ClusterState = &clusterstate.ClusterState{}
+	if _, err := e.reconcile("move"); err != nil || e.offered("web") {
+		t.Fatalf("offered %v, error %v", e.offered("web"), err)
+	}
+}
+
+// Nothing else reconciles the placement when the GPU is back.
+func TestMissingGPUIsCheckedAgain(t *testing.T) {
+	pl := movePlacement("move", "move-1", "", "web")
+	pl.Spec.GPUDevices = []string{"gpu-7"}
+	e := newEvictionEnv(t, pl)
+	result, err := e.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pl)})
+	if got, _ := e.reconcile("move"); err != nil || result.RequeueAfter != time.Minute || got.Status.Phase != "Failed" || e.offered("web") {
+		t.Fatalf("result %+v, status %+v, error %v", result, got.Status, err)
+	}
+}
+
+// A second Pod must not get the placement while the status cannot be written.
+func TestFailedWriteKeepsThePlacementUsed(t *testing.T) {
+	e := newEvictionEnv(t, movePlacement("move", "move-1", "", "web"))
+	if _, err := e.reconcile("move"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.client.Create(context.Background(), e.use("new", "web")); err != nil {
+		t.Fatal(err)
+	}
+	e.failStatus = "Matched"
+	if _, err := e.reconcile("move"); err == nil || e.offered("web") {
+		t.Fatalf("offered %v, error %v", e.offered("web"), err)
 	}
 }
 

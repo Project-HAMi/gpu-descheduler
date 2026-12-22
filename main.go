@@ -257,11 +257,12 @@ func main() {
 		log.Fatal(err)
 	}
 	webhookStarted := func() healthz.Checker { return mgr.GetWebhookServer().StartedChecker() }
-	if err := mgr.AddReadyzCheck("webhook", webhookReadyCheck(certsReady, webhookStarted)); err != nil {
+	webhookReady := webhookReadyCheck(certsReady, webhookStarted)
+	if err := mgr.AddReadyzCheck("webhook", webhookReady); err != nil {
 		log.Fatal(err)
 	}
 
-	if err := mgr.AddReadyzCheck("placements", reconciler.ReadyCheck(mgr.Elected())); err != nil {
+	if err := mgr.AddReadyzCheck("placements", reconciler.ReadyCheck(mgr.Elected(), webhookReady)); err != nil {
 		log.Fatal(err)
 	}
 

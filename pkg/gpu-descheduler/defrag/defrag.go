@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
+	"gpu-descheduler/pkg/gpu-descheduler/cache"
 	"gpu-descheduler/pkg/gpu-descheduler/eligibility"
 	"gpu-descheduler/pkg/gpu-descheduler/planner"
 	"gpu-descheduler/pkg/gpu-descheduler/snapshot"
@@ -137,6 +138,9 @@ func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error 
 	hami, err := ReadHAMi(ctx, r.KubeClient, r.SchedulerNamespace, r.SchedulerService)
 	if err != nil {
 		return err
+	}
+	if hami.SchedulerName != cache.SchedulerName {
+		return fmt.Errorf("HAMi's scheduler is named %s, placements work with %s only", hami.SchedulerName, cache.SchedulerName)
 	}
 	s, err := snapshot.Build(ctx, r.Client, hami.Device)
 	if err != nil {

@@ -190,6 +190,7 @@ func TestFailedRun(t *testing.T) {
 		"no ready HAMi scheduler ":  hami()[:2],
 		"no ready HAMi scheduler":   broken(func(_ *corev1.ConfigMap, _ *corev1.Service, pod *corev1.Pod) { pod.Status.Conditions = nil }),
 		"read the flags":            hami("--node-label-selector=x"),
+		"scheduler is named other":  hami("--scheduler-name=other"),
 	} {
 		before := testutil.ToFloat64(plansTotal.WithLabelValues(resultError))
 		r, recorder := newRunner(t, dryRun, objects, example()...)
@@ -228,7 +229,6 @@ func TestHAMiSettings(t *testing.T) {
 		"--gpu-scheduler-policy=mutex":  0,
 		"--node-label-selector=gpu=on":  1,
 		"--node-label-selector=gpu=off": 0,
-		"--scheduler-name=other":        0,
 	} {
 		r, _ := newRunner(t, dryRun, hami(flag), example()...)
 		r.run(context.Background())

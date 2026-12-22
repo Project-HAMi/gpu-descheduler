@@ -18,6 +18,13 @@ func TestCheckTarget(t *testing.T) {
 		}
 		return corev1.ResourceRequirements{Limits: l}
 	}
+	// GPUs 0 and 1 are on one NUMA node, 2 on another.
+	numa := func(bind, policy string) func(cluster, *corev1.Pod) {
+		return func(c cluster, p *corev1.Pod) {
+			c.Nodes["n"].GPUs["n/gpu-2"].Numa = 1
+			p.Annotations[numaAnnotation], p.Annotations["hami.io/gpu-scheduler-policy"] = bind, policy
+		}
+	}
 	for name, tc := range map[string]struct {
 		setup   func(c cluster, pod *corev1.Pod)
 		limits  corev1.ResourceRequirements
@@ -45,6 +52,10 @@ func TestCheckTarget(t *testing.T) {
 			p.Spec.Containers[0].Resources.Requests = corev1.ResourceList{"cpu": resource.MustParse("5")}
 		}},
 		"a cordoned node":            {limits: limits("gpu", "1", "gpumem", "100"), indexes: []uint{1}, want: "does not take", setup: func(c cluster, _ *corev1.Pod) { c.Nodes["n"].Spec.Unschedulable = true }},
+		"two GPUs of one NUMA node":  {limits: limits("gpu", "2", "gpumem", "100"), indexes: []uint{0, 1, 2}, setup: numa("true", "")},
+		"two GPUs of two NUMA nodes": {limits: limits("gpu", "2", "gpumem", "100"), indexes: []uint{1, 2}, want: "no room", setup: numa("true", "")},
+		"without numa-bind":          {limits: limits("gpu", "2", "gpumem", "100"), indexes: []uint{1, 2}, setup: numa("false", "")},
+		"numa-bind, topology-aware":  {limits: limits("gpu", "1", "gpumem", "100"), indexes: []uint{2}, want: "can miss the target", setup: numa("true", "topology-aware")},
 		"a MIG GPU":                  {limits: limits("gpu", "1", "gpumem", "100"), indexes: []uint{1}, want: ErrNotModelled.Error(), setup: func(c cluster, _ *corev1.Pod) { c.Nodes["n"].GPUs["n/gpu-1"].Mode = "mig" }},
 		"a Pod without NVIDIA GPUs":  {indexes: []uint{1}, want: ErrNotModelled.Error()},
 		"a node without NVIDIA GPUs": {limits: limits("gpu", "1"), indexes: []uint{1}, want: ErrNotModelled.Error(), setup: func(c cluster, _ *corev1.Pod) { delete(c.Nodes, "n") }},
