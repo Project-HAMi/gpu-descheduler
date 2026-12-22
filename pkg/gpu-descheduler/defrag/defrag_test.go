@@ -90,7 +90,7 @@ func hami(flags ...string) []runtime.Object {
 				{Name: "kube-scheduler", Command: []string{"kube-scheduler", "--scheduler-name=wrong"}},
 				{Name: "vgpu-scheduler-extender", Command: append([]string{"scheduler", "--scheduler-name=hami-scheduler", "--gpu-scheduler-policy=spread", "--leader-elect=true", "--device-config-file=/device-config.yaml", "-v=4"}, flags...)},
 			}},
-			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
 		},
 	}
 }
@@ -181,14 +181,14 @@ func TestFailedRun(t *testing.T) {
 		return objects
 	}
 	for want, objects := range map[string][]runtime.Object{
-		"read HAMi's device config":  nil,
-		"has no device-config.yaml":  broken(func(cm *corev1.ConfigMap, _ *corev1.Service, _ *corev1.Pod) { cm.Data = nil }),
-		"parse HAMi device config":   broken(func(cm *corev1.ConfigMap, _ *corev1.Service, _ *corev1.Pod) { cm.Data["device-config.yaml"] = "{" }),
-		"find HAMi's scheduler":      hami()[:1],
-		"selects no Pods":            broken(func(_ *corev1.ConfigMap, svc *corev1.Service, _ *corev1.Pod) { svc.Spec.Selector = nil }),
-		"no running HAMi scheduler":  hami()[:2],
-		"no running HAMi scheduler ": broken(func(_ *corev1.ConfigMap, _ *corev1.Service, pod *corev1.Pod) { pod.Status.Phase = corev1.PodPending }),
-		"read the flags":             hami("--node-label-selector=x"),
+		"read HAMi's device config": nil,
+		"has no device-config.yaml": broken(func(cm *corev1.ConfigMap, _ *corev1.Service, _ *corev1.Pod) { cm.Data = nil }),
+		"parse HAMi device config":  broken(func(cm *corev1.ConfigMap, _ *corev1.Service, _ *corev1.Pod) { cm.Data["device-config.yaml"] = "{" }),
+		"find HAMi's scheduler":     hami()[:1],
+		"selects no Pods":           broken(func(_ *corev1.ConfigMap, svc *corev1.Service, _ *corev1.Pod) { svc.Spec.Selector = nil }),
+		"no ready HAMi scheduler ":  hami()[:2],
+		"no ready HAMi scheduler":   broken(func(_ *corev1.ConfigMap, _ *corev1.Service, pod *corev1.Pod) { pod.Status.Conditions = nil }),
+		"read the flags":            hami("--node-label-selector=x"),
 	} {
 		before := testutil.ToFloat64(plansTotal.WithLabelValues(resultError))
 		r, recorder := newRunner(t, dryRun, objects, example()...)

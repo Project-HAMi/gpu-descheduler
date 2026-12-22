@@ -53,7 +53,11 @@ func ReadHAMi(ctx context.Context, c kubernetes.Interface, namespace, service st
 		return h, fmt.Errorf("find HAMi's scheduler: %w", err)
 	}
 	for _, pod := range pods.Items {
-		if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+		// Without a ready Pod HAMi's webhook does not answer, and a replacement
+		// would go to the default scheduler.
+		if pod.DeletionTimestamp != nil || !slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}) {
 			continue
 		}
 		for _, container := range pod.Spec.Containers {
@@ -63,7 +67,7 @@ func ReadHAMi(ctx context.Context, c kubernetes.Interface, namespace, service st
 			}
 		}
 	}
-	return h, errors.New("found no running HAMi scheduler Pod")
+	return h, errors.New("found no ready HAMi scheduler Pod")
 }
 
 // parseFlags reads the flags like HAMi does, with its defaults.
