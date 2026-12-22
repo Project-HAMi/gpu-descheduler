@@ -48,6 +48,13 @@ rules:
 - apiGroups: ["policy"]
   resources: ["poddisruptionbudgets"]
   verbs: ["get","list","watch"]
+# Whether a StatefulSet or Job replaces an evicted Pod
+- apiGroups: ["apps"]
+  resources: ["statefulsets"]
+  verbs: ["get"]
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["get"]
 # DefragPlanned events
 - apiGroups: ["events.k8s.io"]
   resources: ["events"]

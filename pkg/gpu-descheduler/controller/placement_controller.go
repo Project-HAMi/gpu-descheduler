@@ -197,7 +197,7 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		status.Message = "Target node does not exist in scheduler cluster"
 	} else if !allDevicesValid {
 		status.Phase = "Failed"
-		status.Message = "One or more GPU devices do not exist on target node"
+		status.Message = "One or more GPU devices do not exist on target node or their index is not unique"
 	} else if unhealthy != nil {
 		status.Phase = "Failed"
 		status.Message = "Target " + unhealthy.Error()
@@ -471,7 +471,7 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 			return err, nil
 		}
 		if !r.ClusterState.DeviceExistsByIndexOnNode(pl.Spec.NodeName, index) {
-			return fmt.Errorf("gpu-%d not found or unhealthy on node %s", index, pl.Spec.NodeName), nil
+			return fmt.Errorf("gpu-%d not found or not unique on node %s", index, pl.Spec.NodeName), nil
 		}
 		if dev, ok := r.ClusterState.GetDeviceInfoByIndexOnNode(pl.Spec.NodeName, index); ok {
 			if err := snapshot.CheckHealth(&node, dev.ID); err != nil {

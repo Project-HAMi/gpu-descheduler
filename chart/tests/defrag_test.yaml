@@ -32,7 +32,7 @@ tests:
           path: spec.template.spec.containers[0].args
           content: '--defrag-config={"cooldown":"30m","interval":"1m","maxMovesPerPlan":1,"minPending":"2m","minPodAge":"10m","mode":"DryRun","namespaceSelector":{},"podSelector":{"matchLabels":{"hami.io/defrag-opt-in":"true"}}}'
         template: deployment.yaml
-  - it: may read namespaces and budgets and write events
+  - it: may read namespaces, budgets, StatefulSets and Jobs and write events
     set:
       defrag.mode: DryRun
     template: rbac/clusterrole.yaml
@@ -49,6 +49,18 @@ tests:
             apiGroups: ["policy"]
             resources: ["poddisruptionbudgets"]
             verbs: ["get", "list", "watch"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["statefulsets"]
+            verbs: ["get"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["batch"]
+            resources: ["jobs"]
+            verbs: ["get"]
       - contains:
           path: rules
           content:

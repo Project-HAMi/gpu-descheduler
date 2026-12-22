@@ -215,6 +215,7 @@ func (cs *ClusterState) SyncNow() {
 	for _, nodeResp := range resp.Nodes {
 		devices := make(map[string]*DeviceInfo, len(nodeResp.Devices))
 		devicesByIndex := make(map[uint]*DeviceInfo, len(nodeResp.Devices))
+		indexes := make(map[uint]int, len(nodeResp.Devices))
 
 		for _, devResp := range nodeResp.Devices {
 			deviceInfo := &DeviceInfo{
@@ -234,7 +235,13 @@ func (cs *ClusterState) SyncNow() {
 			}
 
 			devices[devResp.ID] = deviceInfo
-			devicesByIndex[devResp.Index] = deviceInfo
+			// Every vendor counts from 0, so on a node with two an index can name
+			// two devices. Then it names none.
+			if indexes[devResp.Index]++; indexes[devResp.Index] > 1 {
+				delete(devicesByIndex, devResp.Index)
+			} else {
+				devicesByIndex[devResp.Index] = deviceInfo
+			}
 		}
 
 		newNodes[nodeResp.NodeName] = &NodeInfo{
@@ -420,7 +427,7 @@ func (cs *ClusterState) CheckMoveCapacity(namespace, podName, nodeName string, d
 	for _, index := range deviceIndexes {
 		dev, exists := node.DevicesByIndex[index]
 		if !exists || dev == nil || !dev.Health {
-			return fmt.Errorf("gpu-%d not found or unhealthy on node %s", index, nodeName)
+			return fmt.Errorf("gpu-%d not found or not unique on node %s", index, nodeName)
 		}
 		if len(allocs) == 0 {
 			continue
