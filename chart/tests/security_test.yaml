@@ -31,7 +31,7 @@ tests:
           value: ["pods"]
       - equal:
           path: rules[2].verbs
-          value: ["get", "list", "watch"]
+          value: ["get", "list", "watch", "patch"]
 
   - it: only reads placements and reports their status
     template: rbac/clusterrole.yaml

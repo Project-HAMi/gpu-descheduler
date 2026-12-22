@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -39,6 +40,7 @@ const (
 	defaultSyncInterval = 1 * time.Minute
 	// placementAnnotation holds the target GPUs and the node.
 	placementAnnotation = "hami.placement.com/placement"
+	reasonExpired       = "Expired"
 )
 
 // PlacementReconciler is responsible for watching HamiPodPlacement CRD and maintaining cache and status
@@ -56,8 +58,13 @@ type PlacementReconciler struct {
 // once it is ready.
 const webhookDelay = 5 * time.Second
 
-func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	var pl placementv1.HamiPodPlacement
+	defer func() {
+		if left := timeLeft(&pl); err == nil && left > 0 && (result.RequeueAfter == 0 || left < result.RequeueAfter) {
+			result.RequeueAfter = left
+		}
+	}()
 	if err := r.Get(ctx, req.NamespacedName, &pl); err != nil {
 		if errors.IsNotFound(err) {
 			klog.V(3).InfoS("Placement deleted or not found, removing from cache",
@@ -123,8 +130,13 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	// A refused eviction is final, also when the Pod ends later.
-	if pl.Spec.EvictPod != "" && pl.Status.Phase == "Failed" {
+	if pl.Status.Phase == "Failed" && (pl.Spec.EvictPod != "" || pl.Status.Reason == reasonExpired) {
 		return ctrl.Result{}, nil
+	}
+	if expired(&pl) {
+		noteEviction(&pl)
+		pl.Status.Reason = reasonExpired
+		return r.fail(ctx, &pl, "No Pod used the placement in time")
 	}
 
 	if r.ClusterState == nil || !r.ClusterState.IsReady() {
@@ -161,6 +173,7 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}
 
+	noteEviction(&pl)
 	status := pl.Status.DeepCopy()
 	if nodeExists && allDevicesValid && len(pl.Spec.GPUDevices) > 0 {
 		status.Phase = "Pending"
@@ -233,14 +246,19 @@ func (r *PlacementReconciler) placedPod(ctx context.Context, pl *placementv1.Ham
 
 // track follows the Pod until it runs on the target GPUs.
 func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPodPlacement, pod *corev1.Pod) error {
-	phase, message := "Matched", fmt.Sprintf("Pod %s was created with this placement", pod.Name)
-	if problem := misplaced(pl, pod); problem != "" {
+	phase, reason, message := "Matched", "", fmt.Sprintf("Pod %s was created with this placement", pod.Name)
+	if expired(pl) && unschedulable(pod) {
+		if err := r.unpin(ctx, pod); err != nil {
+			return err
+		}
+		phase, reason, message = "Failed", reasonExpired, fmt.Sprintf("Pod %s could not be scheduled in time", pod.Name)
+	} else if problem := misplaced(pl, pod); problem != "" {
 		phase, message = "Failed", fmt.Sprintf("Pod %s %s", pod.Name, problem)
 	} else if running(pod) {
 		phase, message = "Completed", fmt.Sprintf("Pod %s is running on node %s", pod.Name, pod.Spec.NodeName)
 	}
 	if pl.Status.Phase != phase || pl.Status.MatchedPodName != pod.Name {
-		pl.Status.Phase, pl.Status.Message, pl.Status.MatchedPodName = phase, message, pod.Name
+		pl.Status.Phase, pl.Status.Reason, pl.Status.Message, pl.Status.MatchedPodName = phase, reason, message, pod.Name
 		if pl.Status.ConsumedAt == nil {
 			pl.Status.ConsumedAt = ptr.To(metav1.Now())
 		}
@@ -252,6 +270,49 @@ func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPod
 	cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, phase)
 	r.Cache.Delete(pl.Namespace, pl.Name)
 	return nil
+}
+
+// timeLeft returns how long the placement may still wait, 0 without a limit.
+func timeLeft(pl *placementv1.HamiPodPlacement) time.Duration {
+	if pl.Spec.TTLSeconds == 0 {
+		return 0
+	}
+	return time.Until(pl.CreationTimestamp.Add(time.Duration(pl.Spec.TTLSeconds) * time.Second))
+}
+
+func expired(pl *placementv1.HamiPodPlacement) bool {
+	return pl.Spec.TTLSeconds != 0 && timeLeft(pl) <= 0
+}
+
+// noteEviction records that the Pod is gone, so that its workload gets a
+// cooldown even if no replacement uses the placement.
+func noteEviction(pl *placementv1.HamiPodPlacement) {
+	if pl.Status.Phase == "EvictingOldPod" {
+		pl.Status.EvictedAt = ptr.To(metav1.Now())
+	}
+}
+
+func unschedulable(pod *corev1.Pod) bool {
+	return pod.Spec.NodeName == "" && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable
+	})
+}
+
+// unpin lets HAMi put the Pod on any GPU. It leaves a pin alone that is not the
+// one from the webhook.
+func (r *PlacementReconciler) unpin(ctx context.Context, pod *corev1.Pod) error {
+	placed := pod.Annotations[placementAnnotation]
+	pin := placed[:max(strings.LastIndex(placed, ","), 0)]
+	free := pod.DeepCopy()
+	maps.DeleteFunc(free.Annotations, func(key, value string) bool {
+		return pin != "" && value == pin && strings.Contains(key, "/use-gpu")
+	})
+	if len(free.Annotations) == len(pod.Annotations) {
+		return nil
+	}
+	klog.InfoS("Removing the GPU pin", "pod", klog.KObj(pod), "gpus", pin)
+	// The Pod may be bound by now.
+	return r.Patch(ctx, free, client.MergeFromWithOptions(pod, client.MergeFromWithOptimisticLock{}))
 }
 
 // misplaced says why the Pod does not complete the placement. It is empty while

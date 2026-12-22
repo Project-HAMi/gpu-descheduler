@@ -40,6 +40,14 @@ type HamiPodPlacementSpec struct {
 	// is refused, the placement fails and the eviction is not retried.
 	// +kubebuilder:validation:Optional
 	EvictPod string `json:"evictPod,omitempty"`
+
+	// TTLSeconds is how long after its creation the placement may wait for its
+	// Pod to be scheduled. Then it fails and the Pod loses its GPU pin. 0 is
+	// forever.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=31536000
+	TTLSeconds int64 `json:"ttlSeconds,omitempty"`
 }
 
 // AssignmentDetail records the allocation status for each Pod
@@ -50,12 +58,16 @@ type AssignmentDetail struct {
 
 // HamiPodPlacementStatus is the status part
 type HamiPodPlacementStatus struct {
-	Phase             string             `json:"phase,omitempty"`
+	Phase string `json:"phase,omitempty"`
+	// Reason is Expired when ttlSeconds passed.
+	Reason            string             `json:"reason,omitempty"`
 	AssignmentDetails []AssignmentDetail `json:"assignmentDetails,omitempty"`
 	// ConsumedAt is when a Pod used the placement. A placement with it set
 	// is not offered again, also after a restart.
 	ConsumedAt *metav1.Time `json:"consumedAt,omitempty"`
-	Message    string       `json:"message,omitempty"`
+	// EvictedAt is when the Pod in evictPod was gone.
+	EvictedAt *metav1.Time `json:"evictedAt,omitempty"`
+	Message   string       `json:"message,omitempty"`
 	// MatchedPodName is the Pod that used the placement.
 	MatchedPodName string `json:"matchedPodName,omitempty"`
 }

@@ -80,12 +80,21 @@ spec:
                 evictPod:
                   type: string
                   description: "Pod in the same namespace to evict first. If the eviction is refused, the placement fails and the eviction is not retried"
+                ttlSeconds:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  maximum: 31536000
+                  description: "How long after its creation the placement may wait for its Pod to be scheduled. Then it fails and the Pod loses its GPU pin. 0 is forever"
             status:
               type: object
               properties:
                 phase:
                   type: string
                   enum: ["Pending", "EvictingOldPod", "Matched", "PartiallyCompleted", "Completed", "Failed"]
+                reason:
+                  type: string
+                  description: "Expired when ttlSeconds passed"
                 assignmentDetails:
                   type: array
                   description: "Records each scheduled Pod and its assigned GPU"
@@ -100,6 +109,10 @@ spec:
                   type: string
                   format: date-time
                   description: "When a Pod used this placement. A placement with this field set is not offered again"
+                evictedAt:
+                  type: string
+                  format: date-time
+                  description: "When the Pod in evictPod was gone"
                 message:
                   type: string
                 matchedPodName:

@@ -265,8 +265,10 @@ func addPlacement(c *eligibility.Candidate, placement *placementv1.HamiPodPlacem
 	default:
 		c.InPlacement = true
 	}
-	if at := placement.Status.ConsumedAt; at != nil && at.After(c.LastMove) {
-		c.LastMove = at.Time
+	for _, at := range []*metav1.Time{placement.Status.EvictedAt, placement.Status.ConsumedAt} {
+		if at != nil && at.After(c.LastMove) {
+			c.LastMove = at.Time
+		}
 	}
 }
 
@@ -284,7 +286,7 @@ func newPlan(s *snapshot.Snapshot, p *planner.Plan) Plan {
 			Pod: m.Pod.Namespace + "/" + m.Pod.Name, Node: p.Node, From: gpu(p.Node, m.From), To: gpu(p.Node, m.To), MemMiB: m.Mem,
 		})
 	}
-	plan.ID = fmt.Sprintf("%s-%08x", p.Node, hash.Sum32())
+	plan.ID = fmt.Sprintf("%.54s-%08x", p.Node, hash.Sum32()) // fits into a label
 	for _, a := range p.Alternatives {
 		alternative := Alternative{Node: a.Node, Frees: gpu(a.Node, a.Frees), Moves: len(a.Moves)}
 		for _, m := range a.Moves {

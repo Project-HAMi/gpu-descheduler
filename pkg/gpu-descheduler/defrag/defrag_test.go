@@ -296,6 +296,8 @@ func TestEligiblePods(t *testing.T) {
 		"failed placement":          {dryRun, placement("Failed", nil, nil), true},
 		"moved recently":            {dryRun, placement("Completed", recent, nil), false},
 		"moved long ago":            {dryRun, placement("Completed", old, nil), true},
+		"evicted recently":          {dryRun, placement("Failed", nil, func(p *placementv1.HamiPodPlacement) { p.Status.EvictedAt = recent }), false},
+		"evicted long ago":          {dryRun, placement("Failed", nil, func(p *placementv1.HamiPodPlacement) { p.Status.EvictedAt = old }), true},
 		"replacement not running":   {dryRun, placement("Matched", old, nil), false},
 		"recent replacement exists": {dryRun, replacement(*recent), false},
 		"old replacement exists":    {dryRun, replacement(*old), true},
