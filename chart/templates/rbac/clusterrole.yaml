@@ -24,6 +24,10 @@ rules:
 - apiGroups: [""]
   resources: ["nodes"]
   verbs: ["get","list","watch"]
+# GPU quotas HAMi enforces
+- apiGroups: [""]
+  resources: ["resourcequotas"]
+  verbs: ["get","list","watch"]
 # HAMi scheduler discovery: the Service's metrics port, or a ready endpoint as fallback
 - apiGroups: [""]
   resources: ["services"]
