@@ -187,7 +187,7 @@ With `defrag.mode=Execute` the descheduler also restarts the Pods. It creates a 
 
 The freed GPU is not reserved, so another Pod can take it before the blocked Pod does. HAMi's default `spread` policy makes that more likely, `binpack` less. After a failed move, or when the Pod is still blocked after `maxMovesPerPlan` moves, the blocked Pod gets a `DefragAborted` event and no Pod is moved for it until `cooldown` has passed. A Pod is never moved back.
 
-To stop, set the mode to `Disabled` and delete the placements:
+To stop, set the mode to `Disabled`. A move that is running still finishes or expires. Delete its placement only after that, because the descheduler needs it to take the GPU pin off a replacement that does not fit:
 
 ```bash
 kubectl delete hamipodplacements -A -l hami.io/defrag-plan

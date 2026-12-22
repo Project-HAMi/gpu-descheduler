@@ -346,3 +346,38 @@ func TestDeletedPlacementIsNotOffered(t *testing.T) {
 		t.Fatalf("offered %v, error %v", e.offered("web"), err)
 	}
 }
+
+// A Deployment replaces the Pod while it still terminates. The time to schedule
+// starts when it is gone.
+func TestReplacementBeforeTheOldPodIsGone(t *testing.T) {
+	ctx := context.Background()
+	old := oldPod("old", "web", time.Hour)
+	old.Finalizers = []string{"example.com/slow"}
+	pl := movePlacement("move", "move-1", "old", "web")
+	pl.Spec.TTLSeconds = 60
+	pl.CreationTimestamp = metav1.NewTime(time.Now().Add(-30 * time.Second))
+	e := newEvictionEnv(t, pl, old)
+	if _, err := e.reconcile("move"); err != nil || len(e.evicted) != 1 {
+		t.Fatalf("%d evictions, error %v", len(e.evicted), err)
+	}
+	if err := e.client.Create(ctx, e.use("new", "web")); err != nil {
+		t.Fatal(err)
+	}
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pl)}
+	if result, err := e.r.Reconcile(ctx, request); err != nil || result.RequeueAfter != 5*time.Second {
+		t.Fatalf("result %+v, error %v, want a look at the old Pod in 5s", result, err)
+	}
+	if got, err := e.reconcile("move"); err != nil || got.Status.Phase != "Matched" || got.Status.EvictedAt != nil {
+		t.Fatalf("status %+v, error %v", got.Status, err)
+	}
+	if err := e.client.Get(ctx, client.ObjectKeyFromObject(old), old); err != nil {
+		t.Fatal(err)
+	}
+	old.Finalizers = nil
+	if err := e.client.Update(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.reconcile("move"); err != nil || got.Status.Phase != "Matched" || got.Status.EvictedAt == nil {
+		t.Fatalf("status %+v, error %v", got.Status, err)
+	}
+}

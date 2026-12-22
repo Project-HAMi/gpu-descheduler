@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
@@ -32,7 +33,7 @@ var errMoving = errors.New("a move is not finished")
 // history is what the placements tell about earlier moves. Nothing else keeps
 // it, so a new leader goes on where the old one stopped.
 type history struct {
-	moves   map[types.UID]int    // per blocked Pod, within the cooldown
+	moves   map[types.UID]int    // per blocked Pod, since the cooldown
 	stopped map[types.UID]string // why no more Pods move for a blocked Pod
 }
 
@@ -46,6 +47,11 @@ func (r *Runner) history(ctx context.Context, now time.Time) (history, error) {
 		return h, fmt.Errorf("list placements: %w", err)
 	}
 	for _, pl := range placements.Items {
+		// Anyone who may create placements can set the label. One without a limit
+		// would hold up auto-defrag forever.
+		if ttl := pl.Spec.TTLSeconds; ttl == 0 || ttl > int64(moveTimeout.Seconds()) {
+			continue
+		}
 		blocked, failure := types.UID(pl.Labels[blockedLabel]), ""
 		switch pl.Status.Phase {
 		case "Completed":
@@ -57,7 +63,14 @@ func (r *Runner) history(ctx context.Context, now time.Time) (history, error) {
 			}
 			failure = "the replacement does not run"
 		}
-		if now.Sub(pl.CreationTimestamp.Time) >= r.Config.Cooldown.Duration {
+		last := pl.CreationTimestamp.Time
+		for _, at := range []*metav1.Time{pl.Status.ConsumedAt, pl.Status.EvictedAt} {
+			if at != nil && at.After(last) {
+				last = at.Time
+			}
+		}
+		// A move can fail as late as this after its last step.
+		if now.Sub(last) >= 2*moveTimeout+r.Config.Cooldown.Duration {
 			continue
 		}
 		h.moves[blocked]++

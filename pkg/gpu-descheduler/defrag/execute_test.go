@@ -108,6 +108,7 @@ func TestExecuteStopsAfterAFailure(t *testing.T) {
 		"refused":           {placementv1.HamiPodPlacementStatus{Phase: "Failed", Message: "the budget"}, time.Minute, "the budget", 1},
 		"long ago":          {placementv1.HamiPodPlacementStatus{Phase: "Failed"}, time.Hour, "", 2},
 		"does not run":      {placementv1.HamiPodPlacementStatus{Phase: "Matched", EvictedAt: ptr.To(ago(11 * time.Minute))}, 12 * time.Minute, "does not run", 1},
+		"slow failure":      {placementv1.HamiPodPlacementStatus{Phase: "Failed", Message: "late", EvictedAt: ptr.To(ago(35 * time.Minute))}, time.Hour, "late", 1},
 		"starts":            {placementv1.HamiPodPlacementStatus{Phase: "Matched", EvictedAt: ptr.To(ago(9 * time.Minute))}, 12 * time.Minute, "", 1},
 		"no moves for both": {placementv1.HamiPodPlacementStatus{Phase: "Completed"}, time.Minute, "", 1},
 	} {
@@ -128,5 +129,14 @@ func TestExecuteStopsAfterTheMoves(t *testing.T) {
 	finish(t, r, run("")[0], time.Minute, placementv1.HamiPodPlacementStatus{Phase: "Completed"})
 	if got := run("still blocked"); len(got) != 1 {
 		t.Errorf("got %d moves", len(got))
+	}
+}
+
+// Who may create placements can copy the label.
+func TestExecuteDoesNotWaitForAPlacementWithoutALimit(t *testing.T) {
+	foreign := &placementv1.HamiPodPlacement{ObjectMeta: metav1.ObjectMeta{Name: "foreign", Namespace: "team-c", Labels: map[string]string{blockedLabel: "x"}}}
+	_, run := executor(t, append(chained(), foreign)...)
+	if got := run(""); len(got) != 2 {
+		t.Errorf("got %d placements, want the foreign one and a move", len(got))
 	}
 }

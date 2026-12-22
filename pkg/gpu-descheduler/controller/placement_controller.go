@@ -116,7 +116,10 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			pl.Spec.ReqID, info.PodNamespace, info.PodName, info.ConsumedAt.Format(time.RFC3339)))
 	}
 	if pod != nil {
-		return ctrl.Result{}, r.track(ctx, &pl, pod)
+		if err := r.track(ctx, &pl, pod); err != nil || pl.Status.Phase != "Matched" || pl.Spec.EvictPod == "" || pl.Status.EvictedAt != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil // nothing else looks for the end of the old Pod
 	}
 
 	// The in-memory record is gone after a restart or its TTL, but the status
@@ -285,6 +288,11 @@ func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPod
 	if err != nil {
 		return err
 	}
+	// The replacement of a Deployment comes while the old Pod terminates.
+	gone := old == nil && pl.Spec.EvictPod != "" && pl.Status.EvictedAt == nil
+	if gone {
+		pl.Status.EvictedAt = ptr.To(metav1.Now())
+	}
 	phase, reason, message := "Matched", "", fmt.Sprintf("Pod %s was created with this placement", pod.Name)
 	if old != nil && old.DeletionTimestamp == nil {
 		phase, message = "Failed", fmt.Sprintf("Pod %s used the placement before Pod %s was evicted", pod.Name, old.Name)
@@ -301,7 +309,7 @@ func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPod
 	// First, so that a failed write offers the placement to no other Pod.
 	cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, phase)
 	r.Cache.Delete(pl.Namespace, pl.Name)
-	if pl.Status.Phase != phase || pl.Status.MatchedPodName != pod.Name {
+	if gone || pl.Status.Phase != phase || pl.Status.MatchedPodName != pod.Name {
 		pl.Status.Phase, pl.Status.Reason, pl.Status.Message, pl.Status.MatchedPodName = phase, reason, message, pod.Name
 		if pl.Status.ConsumedAt == nil {
 			pl.Status.ConsumedAt = ptr.To(metav1.Now())

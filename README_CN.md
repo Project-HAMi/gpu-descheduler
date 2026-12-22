@@ -187,7 +187,7 @@ curl -s localhost:8083/api/v1/defrag/plans
 
 腾出的 GPU 不会被预留，其他 Pod 可能在被阻塞的 Pod 之前占用它。HAMi 默认的 `spread` 策略会增加这种可能，`binpack` 则会降低。如果移动失败，或者移动 `maxMovesPerPlan` 次后 Pod 仍被阻塞，被阻塞的 Pod 会收到 `DefragAborted` 事件，在 `cooldown` 过去之前不再为它移动 Pod。Pod 不会被移回原处。
 
-要停止，请把模式设为 `Disabled` 并删除这些 placement：
+要停止，请把模式设为 `Disabled`。正在进行的移动仍会完成或过期。请在那之后再删除 placement，因为当替代 Pod 放不下时，descheduler 需要它来移除 GPU 绑定：
 
 ```bash
 kubectl delete hamipodplacements -A -l hami.io/defrag-plan
