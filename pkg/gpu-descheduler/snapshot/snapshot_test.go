@@ -269,6 +269,27 @@ func TestMIGPodOnAGPUThatLeftMIGMode(t *testing.T) {
 	}
 }
 
+func TestCheckHealth(t *testing.T) {
+	for name, tc := range map[string]struct {
+		register, cordon string
+		healthy          bool
+	}{
+		"healthy":                {`[null,{"id":"GPU-a","health":true},{"id":"GPU-b"}]`, "GPU-b", true},
+		"unhealthy":              {`[null,{"id":"GPU-a"}]`, "", false},
+		"cordoned":               {`[{"id":"GPU-a","health":true}]`, "GPU-a", false},
+		"cordoned, not NVIDIA":   {"", "GPU-a", false},
+		"registration is broken": {`{`, "", false},
+	} {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"hami.io/device-cordon": tc.cordon}}}
+		if tc.register != "" {
+			node.Annotations[registerAnnotation] = tc.register
+		}
+		if err := CheckHealth(node, "GPU-a"); (err == nil) != tc.healthy {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
 func TestConfig(t *testing.T) {
 	cfg, err := ParseConfig([]byte(`
 nvidia:

@@ -165,7 +165,11 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// Phase 2: check the target node and GPUs
 	nodeExists := r.ClusterState.NodeExists(pl.Spec.NodeName)
 	allDevicesValid := true
-	var indexes []uint
+	var unhealthy error
+	var node corev1.Node
+	if err := r.Get(ctx, client.ObjectKey{Name: pl.Spec.NodeName}, &node); client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
 	for _, deviceSpec := range pl.Spec.GPUDevices {
 		deviceIndex, parseErr := parseDeviceSpecFromController(deviceSpec)
 		if parseErr != nil {
@@ -179,13 +183,10 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			allDevicesValid = false
 			break
 		}
-		indexes = append(indexes, deviceIndex)
+		if dev, ok := r.ClusterState.GetDeviceInfoByIndexOnNode(pl.Spec.NodeName, deviceIndex); ok && unhealthy == nil {
+			unhealthy = snapshot.CheckHealth(&node, dev.ID)
+		}
 	}
-	var node corev1.Node
-	if err := r.Get(ctx, client.ObjectKey{Name: pl.Spec.NodeName}, &node); client.IgnoreNotFound(err) != nil {
-		return ctrl.Result{}, err
-	}
-	unhealthy := snapshot.CheckHealth(&node, indexes)
 
 	status := pl.Status.DeepCopy()
 	if nodeExists && allDevicesValid && unhealthy == nil && len(pl.Spec.GPUDevices) > 0 {
@@ -460,6 +461,10 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 		return fmt.Errorf("no GPU devices specified"), nil
 	}
 	var indexes []uint
+	var node corev1.Node
+	if err := r.Get(ctx, client.ObjectKey{Name: pl.Spec.NodeName}, &node); client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
 	for _, spec := range pl.Spec.GPUDevices {
 		index, err := parseDeviceSpecFromController(spec)
 		if err != nil {
@@ -467,6 +472,11 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 		}
 		if !r.ClusterState.DeviceExistsByIndexOnNode(pl.Spec.NodeName, index) {
 			return fmt.Errorf("gpu-%d not found or unhealthy on node %s", index, pl.Spec.NodeName), nil
+		}
+		if dev, ok := r.ClusterState.GetDeviceInfoByIndexOnNode(pl.Spec.NodeName, index); ok {
+			if err := snapshot.CheckHealth(&node, dev.ID); err != nil {
+				return err, nil
+			}
 		}
 		indexes = append(indexes, index)
 	}
@@ -485,8 +495,10 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 		if !labels.SelectorFromSet(hami.NodeSelector).Matches(labels.Set(n.Labels)) {
 			return fmt.Errorf("HAMi does not schedule on node %s", n.Name), nil
 		}
-		if err := snapshot.CheckHealth(n.Node, indexes); err != nil {
-			return err, nil
+		for _, gpu := range n.GPUs {
+			if slices.Contains(indexes, gpu.Index) && !gpu.Health {
+				return fmt.Errorf("gpu-%d on node %s is unhealthy", gpu.Index, n.Name), nil
+			}
 		}
 	}
 	// A placement can also evict a Pod to make room for another workload, whose

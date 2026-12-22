@@ -278,7 +278,7 @@ func (m *PodMutator) resolveGPUDeviceUUIDsWithKey(ctx context.Context, nodeName 
 			continue
 		}
 
-		if err := snapshot.CheckHealth(&node, []uint{deviceIndex}); err != nil {
+		if err := snapshot.CheckHealth(&node, deviceInfo.ID); err != nil {
 			validationErrors = append(validationErrors, fmt.Sprintf("gpuDevices[%d]: %v", i, err))
 			continue
 		}

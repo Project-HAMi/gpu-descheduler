@@ -131,22 +131,21 @@ func (s *Snapshot) addNode(node *corev1.Node) {
 	s.Nodes[node.Name] = &Node{Node: node, GPUs: gpus}
 }
 
-// CheckHealth returns an error when HAMi puts no Pod on one of the node's NVIDIA
-// GPUs with these indexes. HAMi's metrics do not tell.
-func CheckHealth(node *corev1.Node, indexes []uint) error {
-	register, ok := node.Annotations[registerAnnotation]
-	if !ok {
-		return nil
-	}
-	gpus, err := device.UnMarshalNodeDevices(register)
-	if err != nil {
-		return fmt.Errorf("read the GPUs of node %s: %w", node.Name, err)
-	}
-	cordoned := common.CordonedDevices(node.Annotations)
-	for _, gpu := range gpus {
-		if _, isCordoned := cordoned[gpu.ID]; slices.Contains(indexes, gpu.Index) && (isCordoned || !gpu.Health) {
-			return fmt.Errorf("gpu-%d on node %s is unhealthy or cordoned", gpu.Index, node.Name)
+// CheckHealth returns an error when HAMi puts no Pod on the device because it is
+// cordoned or, for an NVIDIA GPU, unhealthy. HAMi's metrics do not tell.
+func CheckHealth(node *corev1.Node, uuid string) error {
+	_, refused := common.CordonedDevices(node.Annotations)[uuid]
+	if register, ok := node.Annotations[registerAnnotation]; ok {
+		gpus, err := device.UnMarshalNodeDevices(register)
+		if err != nil {
+			return fmt.Errorf("read the GPUs of node %s: %w", node.Name, err)
 		}
+		refused = refused || slices.ContainsFunc(gpus, func(gpu *device.DeviceInfo) bool {
+			return gpu != nil && gpu.ID == uuid && !gpu.Health
+		})
+	}
+	if refused {
+		return fmt.Errorf("%s on node %s is unhealthy or cordoned", uuid, node.Name)
 	}
 	return nil
 }

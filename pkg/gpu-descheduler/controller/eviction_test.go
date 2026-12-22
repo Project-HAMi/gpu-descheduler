@@ -345,6 +345,10 @@ func TestEvictionFollowsHAMisRules(t *testing.T) {
 	sick, cordoned := node.DeepCopy(), node.DeepCopy()
 	sick.Annotations["hami.io/node-nvidia-register"] = strings.ReplaceAll(sick.Annotations["hami.io/node-nvidia-register"], `"health":true`, `"health":false`)
 	cordoned.Annotations["hami.io/device-cordon"] = "GPU-1864e608-c5ce-a88f-c536-8e07b15a3743"
+	const id = "GPU-1864e608-c5ce-a88f-c536-8e07b15a3743"
+	amd := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8s-node01", Annotations: map[string]string{"hami.io/device-cordon": id}}}
+	oldMIG := neighbour.DeepCopy() // its GPU left MIG mode
+	oldMIG.Annotations["hami.io/vgpu-mig-allocations"] = "[]"
 	other := func(pl *placementv1.HamiPodPlacement, _ *corev1.Pod) {
 		pl.Spec.PodSelector.MatchLabels["app"] = "other"
 	}
@@ -367,6 +371,8 @@ func TestEvictionFollowsHAMisRules(t *testing.T) {
 		"for another workload":    {change: other, phase: "EvictingOldPod", evicted: 1},
 		"unhealthy GPU":           {node: sick, change: other, phase: "Failed", message: "unhealthy or cordoned"},
 		"cordoned GPU":            {node: cordoned, change: other, phase: "Failed", message: "unhealthy or cordoned"},
+		"cordoned AMD GPU":        {node: amd, change: other, phase: "Failed", message: "unhealthy or cordoned"},
+		"GPU that left MIG mode":  {objs: []client.Object{oldMIG}, change: other, phase: "Failed", message: "is unhealthy"},
 		"scheduler of its own":    {change: func(_ *placementv1.HamiPodPlacement, pod *corev1.Pod) { pod.Spec.SchedulerName = "my-hami" }, phase: "Failed", message: "uses the scheduler my-hami"},
 		"HAMi cannot be read now": {hami: errors.New("no running scheduler"), message: "Waiting to evict pod old: no running scheduler"},
 	} {
