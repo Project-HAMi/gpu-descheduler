@@ -206,7 +206,7 @@ if [ "$USE_BUILDX" = "true" ] || [ "$PLATFORM" = "all" ]; then
     fi
 
     BUILD_CMD="docker buildx build ${NO_CACHE} \
-        --platform ${PLATFORM} \
+        --platform ${PLATFORM/#all/linux/amd64,linux/arm64} \
         --build-arg VERSION=${VERSION} \
         --build-arg REVISION=${REVISION} \
         --build-arg BUILD_DATE=\"${BUILD_DATE}\" \

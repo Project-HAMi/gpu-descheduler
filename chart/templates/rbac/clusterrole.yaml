@@ -3,14 +3,12 @@ kind: ClusterRole
 metadata:
   name: {{ include "gpu-descheduler-webhook.fullname" . }}
 rules:
-# CRD read/write/watch
 - apiGroups: ["scheduling.hami.placement.com"]
   resources: ["hamipodplacements"]
-  verbs: ["get","list","watch","create","update","patch","delete"]
-# CRD Status subresource (critical for status updates)
+  verbs: ["get","list","watch"]
 - apiGroups: ["scheduling.hami.placement.com"]
   resources: ["hamipodplacements/status"]
-  verbs: ["get","update","patch"]
+  verbs: ["update"]
 # Pod query
 - apiGroups: [""]
   resources: ["pods"]
@@ -35,14 +33,6 @@ rules:
 - apiGroups: ["discovery.k8s.io"]
   resources: ["endpointslices"]
   verbs: ["list"]
-# Leader election leases
-- apiGroups: ["coordination.k8s.io"]
-  resources: ["leases"]
-  verbs: ["create","get","list","watch","update","patch"]
-# Events (required by Leader Election)
-- apiGroups: [""]
-  resources: ["events"]
-  verbs: ["create","patch"]
 {{- if include "gpu-descheduler-webhook.manageCerts" . }}
 # caBundle of the webhook's own configuration
 - apiGroups: ["admissionregistration.k8s.io"]

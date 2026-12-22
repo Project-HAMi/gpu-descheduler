@@ -5,12 +5,14 @@
 #
 # Usage: NAMESPACE=<namespace> RELEASE=<release> ./uninstall-gpu-descheduler.sh
 # Defaults: NAMESPACE=kube-system, RELEASE=gpu-descheduler
+# Also set FULLNAME when the release uses fullnameOverride.
 # ============================================
 
 set -e
 
 NAMESPACE="${NAMESPACE:-kube-system}"
 RELEASE="${RELEASE:-gpu-descheduler}"
+FULLNAME="${FULLNAME:-gpu-descheduler-webhook}"
 
 echo "=============================================="
 echo "GPU Descheduler Webhook Uninstall Tool"
@@ -31,7 +33,7 @@ fi
 echo ""
 echo "Step 2: Deleting TLS Secrets..."
 kubectl delete secret -n "$NAMESPACE" --ignore-not-found \
-    gpu-descheduler-webhook-cert gpu-descheduler-webhook-tls
+    "$FULLNAME-cert" gpu-descheduler-webhook-tls
 
 # Step 3: Delete CRD
 echo ""
@@ -46,8 +48,8 @@ fi
 # Step 3b: Delete the ServiceAccount (a Helm hook, so helm uninstall keeps it)
 echo ""
 echo "Step 3b: Deleting ServiceAccount..."
-if kubectl get serviceaccount gpu-descheduler-webhook -n "$NAMESPACE" >/dev/null 2>&1; then
-    kubectl delete serviceaccount gpu-descheduler-webhook -n "$NAMESPACE"
+if kubectl get serviceaccount "$FULLNAME" -n "$NAMESPACE" >/dev/null 2>&1; then
+    kubectl delete serviceaccount "$FULLNAME" -n "$NAMESPACE"
     echo "   ServiceAccount deleted"
 else
     echo "   ServiceAccount not found (skipped)"
@@ -59,12 +61,12 @@ fi
 echo ""
 echo "Step 3c: Deleting leftover certificate hook objects..."
 kubectl delete -n "$NAMESPACE" --ignore-not-found \
-    job/gpu-descheduler-webhook-create-secret job/gpu-descheduler-webhook-patch \
-    serviceaccount/gpu-descheduler-webhook-admission \
-    role/gpu-descheduler-webhook-create-job rolebinding/gpu-descheduler-webhook-create-job \
-    role/gpu-descheduler-webhook-patch-job rolebinding/gpu-descheduler-webhook-patch-job
+    "job/$FULLNAME-create-secret" "job/$FULLNAME-patch" \
+    "serviceaccount/$FULLNAME-admission" \
+    "role/$FULLNAME-create-job" "rolebinding/$FULLNAME-create-job" \
+    "role/$FULLNAME-patch-job" "rolebinding/$FULLNAME-patch-job"
 kubectl delete --ignore-not-found \
-    clusterrole/gpu-descheduler-webhook-patch-job clusterrolebinding/gpu-descheduler-webhook-patch-job
+    "clusterrole/$FULLNAME-patch-job" "clusterrolebinding/$FULLNAME-patch-job"
 
 # Step 4: Delete Leader Election Lease
 echo ""
@@ -79,9 +81,9 @@ fi
 # Step 5: Clean up residual Pods
 echo ""
 echo "Step 5: Cleaning up residual Pods..."
-POD_COUNT=$(kubectl get pod -n "$NAMESPACE" -l app=gpu-descheduler-webhook --no-headers 2>/dev/null | wc -l)
+POD_COUNT=$(kubectl get pod -n "$NAMESPACE" -l "app=$FULLNAME" --no-headers 2>/dev/null | wc -l)
 if [ "$POD_COUNT" -gt 0 ]; then
-    kubectl delete pod -n "$NAMESPACE" -l app=gpu-descheduler-webhook --force --grace-period=0 2>/dev/null || true
+    kubectl delete pod -n "$NAMESPACE" -l "app=$FULLNAME" --force --grace-period=0 2>/dev/null || true
     sleep 2
     echo "   Residual Pods cleaned up"
 else
@@ -93,8 +95,8 @@ echo ""
 echo "Step 6: Verifying cleanup..."
 sleep 3
 
-REMAINING_PODS=$(kubectl get all -n "$NAMESPACE" -l app=gpu-descheduler-webhook 2>/dev/null | grep -v "^$" | tail -n +2 | wc -l)
-REMAINING_SECRETS=$(kubectl get secret -n "$NAMESPACE" | grep gpu-descheduler | wc -l)
+REMAINING_PODS=$(kubectl get all -n "$NAMESPACE" -l "app=$FULLNAME" 2>/dev/null | grep -v "^$" | tail -n +2 | wc -l)
+REMAINING_SECRETS=$(kubectl get secret -n "$NAMESPACE" | grep "^$FULLNAME-cert \|^gpu-descheduler-webhook-tls " | wc -l)
 REMAINING_CRDS=$(kubectl get crd | grep hamipodplacements | wc -l)
 
 if [ "$REMAINING_PODS" -eq 0 ] && [ "$REMAINING_SECRETS" -eq 0 ] && [ "$REMAINING_CRDS" -eq 0 ]; then
@@ -119,7 +121,7 @@ else
     echo "Uninstall complete, but some resources remain"
     echo ""
     echo "Please check manually:"
-    echo "   kubectl get all -n $NAMESPACE -l app=gpu-descheduler-webhook"
+    echo "   kubectl get all -n $NAMESPACE -l app=$FULLNAME"
 fi
 echo "=============================================="
 

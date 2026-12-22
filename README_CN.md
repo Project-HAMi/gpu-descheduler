@@ -39,11 +39,15 @@ cosign verify-blob gpu-descheduler-webhook-<版本>-chart.tgz \
   --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISSUER"
 ```
 
-从源码安装：
+从源码安装。chart 需要用同一份源码构建的镜像，上一个发布版本不认识它的新参数：
 
 ```bash
-helm install gpu-descheduler ./chart --namespace kube-system --create-namespace
+./build-image.sh -t dev -r <registry> --push
+helm install gpu-descheduler ./chart --namespace kube-system --create-namespace \
+  --set image.registry=<registry> --set image.tag=dev
 ```
+
+升级时使用 `--reset-then-reuse-values`（Helm 3.14 及以上）。用 `--reuse-values` 时 Helm 会保留 0.0.3 的镜像标签，并缺少新的默认值。
 
 所有资源都装在 `--namespace` 指定的命名空间里。chart 只运行一个副本，设置更多会报错，因为 webhook 从 leader 的内存里匹配 placement。
 
@@ -55,11 +59,13 @@ webhook 不需要 cert-manager。descheduler 自己生成 CA 和 Service 的证�
 kubectl get pods -n kube-system -l app=gpu-descheduler-webhook
 ```
 
-卸载（包括 CRD 和 TLS Secret）：
+卸载（包括 TLS Secret）：
 
 ```bash
-NAMESPACE=kube-system ./chart/uninstall-gpu-descheduler.sh
+NAMESPACE=kube-system RELEASE=gpu-descheduler ./chart/uninstall-gpu-descheduler.sh
 ```
+
+CRD 属于这个 release，所以 `helm uninstall` 也会删除 CRD 和所有 placement。
 
 0.0.2 把状态存在它所在节点的 `/etc/crdplacement` 里。之后的版本把状态记在 placement 的 status 里，升级后可以删掉这个目录。
 
@@ -84,7 +90,7 @@ descheduler 从 HAMi 调度器的 metrics 读取 GPU 用量，通过 HAMi 调度
 
 ## 使用
 
-CRD 在 `chart/templates/crd/hamipodplacement.yaml`，chart 会自动安装。单独安装：
+CRD 在 `chart/templates/crd/hamipodplacement.yaml`，chart 会自动安装。如果不使用 chart，可以自己安装 CRD。Helm 不会覆盖不是由它创建的 CRD：
 
 ```bash
 kubectl apply -f chart/templates/crd/hamipodplacement.yaml
