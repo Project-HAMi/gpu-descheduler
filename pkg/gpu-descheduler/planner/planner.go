@@ -89,7 +89,7 @@ func blockedPods(cfg Config, s *snapshot.Snapshot, now time.Time) []snapshot.Pen
 		since, ok := unschedulableSince(p.Pod)
 		_, placed := p.Annotations[placementAnnotation]
 		if ok && now.Sub(since) >= cfg.MinPending && p.Spec.SchedulerName == cfg.SchedulerName && !placed &&
-			p.Status.NominatedNodeName == "" && !s.Quotas[p.Namespace] && modelled(s, p.Pod) {
+			p.Status.NominatedNodeName == "" && !s.Quotas[p.Namespace] && modelled(cfg.GPUPolicy, s, p.Pod) {
 			blocked = append(blocked, p)
 		}
 	}
@@ -230,18 +230,36 @@ func find(ctx context.Context, cfg Config, s *snapshot.Snapshot, nodes, later []
 	if !single {
 		return nil, false
 	}
-	// It is not blocked by fragmentation if it fits now or will without a move.
-	for _, n := range later {
-		if admits(n.Node, blocked.Pod) && fitsRequests(s.Config, n, blocked.Pod) && slices.ContainsFunc(n.gpus, func(gpu *snapshot.GPU) bool {
-			return selects(blocked.Pod, gpu) && fits(cfg.GPUPolicy, blocked.Pod, request, gpu)
-		}) {
-			return nil, true
-		}
-	}
 	var own *snapshot.AllocatedPod
 	for i := range s.Allocated {
 		if s.Allocated[i].UID == blocked.UID {
 			own = &s.Allocated[i]
+		}
+	}
+	// take moves the blocked Pod to a GPU, so that no other Pod counts on the room.
+	take := func(n *node, gpu *snapshot.GPU) {
+		if own != nil {
+			for _, n := range nodes {
+				for _, gpu := range n.gpus {
+					release(gpu, held(own, gpu))
+				}
+			}
+		}
+		charge(gpu, needs(request, gpu))
+		n.running = append(n.running, blocked.Pod)
+	}
+	// It is not blocked by fragmentation if it fits now or will without a move.
+	for i, n := range later {
+		if !admits(n.Node, blocked.Pod) || !fitsRequests(s.Config, n, blocked.Pod) {
+			continue
+		}
+		for j, gpu := range n.gpus {
+			if selects(blocked.Pod, gpu) && fits(cfg.GPUPolicy, blocked.Pod, request, gpu) {
+				take(nodes[i], nodes[i].gpus[j])
+				charge(gpu, needs(request, gpu))
+				n.running = append(n.running, blocked.Pod)
+				return nil, true
+			}
 		}
 	}
 	var searches []*search
@@ -265,6 +283,7 @@ func find(ctx context.Context, cfg Config, s *snapshot.Snapshot, nodes, later []
 			}
 			// An earlier plan already makes room for it.
 			if search.fitsBlocked() {
+				take(n, gpu)
 				return nil, true
 			}
 			if !s.Nominated[n.Name] {
@@ -287,13 +306,6 @@ func find(ctx context.Context, cfg Config, s *snapshot.Snapshot, nodes, later []
 	}
 	slices.SortStableFunc(found, func(a, b *search) int { return a.cost.compare(b.cost) })
 
-	if own != nil {
-		for _, n := range nodes {
-			for _, gpu := range n.gpus {
-				release(gpu, held(own, gpu))
-			}
-		}
-	}
 	best := found[0]
 	plan = best.plan()
 	plan.FreeBefore = best.node.largestFree()
@@ -302,8 +314,7 @@ func find(ctx context.Context, cfg Config, s *snapshot.Snapshot, nodes, later []
 		moved[workload(m.pod.Pod)] = true
 	}
 	plan.FreeAfter = best.node.largestFree()
-	charge(best.free, needs(request, best.free))
-	best.node.running = append(best.node.running, blocked.Pod)
+	take(best.node, best.free)
 	for _, alternative := range found[1:] {
 		plan.Alternatives = append(plan.Alternatives, *alternative.plan())
 	}

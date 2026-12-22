@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -197,6 +198,9 @@ func TestFailedRun(t *testing.T) {
 		if !strings.Contains(report.Error, strings.TrimSpace(want)) || len(report.Plans) != 0 || len(recorder.Events) != 0 {
 			t.Errorf("%s: got %+v", want, report)
 		}
+		if !math.IsNaN(testutil.ToFloat64(blockedPods)) {
+			t.Errorf("%s: the metric still counts the blocked Pods of an earlier run", want)
+		}
 		if testutil.ToFloat64(plansTotal.WithLabelValues(resultError)) != before+1 {
 			t.Errorf("%s: the error is not counted", want)
 		}
@@ -264,6 +268,9 @@ func TestEligiblePods(t *testing.T) {
 		p.Annotations = map[string]string{placementAnnotation: "GPU-0,gpu-node-1"}
 		return p
 	}
+	waiting := replacement(ago(time.Minute)).(*corev1.Pod)
+	waiting.Spec.NodeName, waiting.Status = "", blocked("", 0).Status
+	delete(waiting.Annotations, "hami.io/vgpu-node")
 	recent, old := ptr.To(ago(time.Minute)), ptr.To(ago(time.Hour))
 	other := func(p *placementv1.HamiPodPlacement) { p.Spec.PodSelector.MatchLabels["app"] = "other" }
 	for name, tc := range map[string]struct {
@@ -291,6 +298,7 @@ func TestEligiblePods(t *testing.T) {
 		"moved long ago":            {dryRun, placement("Matched", old, nil), true},
 		"recent replacement exists": {dryRun, replacement(*recent), false},
 		"old replacement exists":    {dryRun, replacement(*old), true},
+		"replacement is blocked":    {dryRun, waiting, false},
 	} {
 		objects := example()
 		if tc.extra != nil {
@@ -356,7 +364,9 @@ func TestParseConfig(t *testing.T) {
 		`{"hami.io/defrag-opt-in":"true"}`: `{}`,
 		`{"matchLabels":{"hami.io/defrag-opt-in":"true"}}`: `null`,
 		`"hami.io/defrag-opt-in"`:                          `"not a label"`,
-		`"namespaceSelector":{}`:                           `"namespaceSelector":{"matchLabels":{"not a label":""}}`,
+		`"namespaceSelector":{},`:                          ``,
+		`:1,"namespaceSelector":{}`:                        `:1,"namespaceSelector":null`,
+		`"cooldown":"30m"}`:                                `"cooldown":"30m","namespaceSelector":"namespaceSelector":{"matchLabels":{"not a label":""}}`,
 		`{"mode"`:                                          `{"placementTTL":"10m","mode"`,
 	} {
 		flag := strings.Replace(dryRun, old, changed, 1)

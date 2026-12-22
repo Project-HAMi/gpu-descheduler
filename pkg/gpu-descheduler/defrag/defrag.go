@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"maps"
+	"math"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -126,6 +127,7 @@ func (r *Runner) run(ctx context.Context) {
 	if err := r.plan(ctx, report, now); err != nil {
 		klog.ErrorS(err, "Defrag dry run failed")
 		plansTotal.WithLabelValues(resultError).Inc()
+		blockedPods.Set(math.NaN())
 		report.Error = err.Error()
 	}
 	r.report.Store(report)
@@ -211,13 +213,19 @@ func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, now time.Ti
 	// A replacement that is still there tells when its workload moved, also after
 	// the placement is gone.
 	lastMove := map[types.UID]time.Time{}
+	note := func(pod *corev1.Pod) {
+		owner := metav1.GetControllerOf(pod)
+		if _, placed := pod.Annotations[placementAnnotation]; placed && owner != nil && pod.CreationTimestamp.After(lastMove[owner.UID]) {
+			lastMove[owner.UID] = pod.CreationTimestamp.Time
+		}
+	}
 	for _, pods := range s.Pods {
 		for _, pod := range pods {
-			owner := metav1.GetControllerOf(pod)
-			if _, placed := pod.Annotations[placementAnnotation]; placed && owner != nil && pod.CreationTimestamp.After(lastMove[owner.UID]) {
-				lastMove[owner.UID] = pod.CreationTimestamp.Time
-			}
+			note(pod)
 		}
+	}
+	for _, p := range s.Pending {
+		note(p.Pod)
 	}
 
 	candidates := map[types.UID]eligibility.Candidate{}

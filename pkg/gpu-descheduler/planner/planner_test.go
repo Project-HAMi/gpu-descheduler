@@ -320,6 +320,14 @@ func TestNoPlan(t *testing.T) {
 	if got := c.find(1); len(got) != 0 {
 		t.Errorf("it may fit already if HAMi dropped the refused Pod: got %v", got)
 	}
+	c = example()
+	c.Pending[0].Annotations[numaAnnotation] = "true"
+	if got := len(plans(Config{}, c, anyPod)); got != 1 {
+		t.Errorf("numa-bind: got %d plans, want 1", got)
+	}
+	if got := plans(Config{GPUPolicy: "topology-aware"}, c, anyPod); len(got) != 0 {
+		t.Errorf("numa-bind and topology-aware: got %v", got)
+	}
 	if got := plans(Config{GPUPolicy: "mutex"}, example(), anyPod); len(got) != 0 {
 		t.Errorf("mutex by default: got %v", got)
 	}
@@ -337,6 +345,30 @@ func TestUnplanned(t *testing.T) {
 	plans, unplanned, err := Find(context.Background(), cfg, c.Snapshot, anyPod, now)
 	if len(plans) != 1 || len(unplanned) != 2 || unplanned[0].Name != "huge" || unplanned[1].Name != "two GPUs" || err != nil {
 		t.Errorf("got %d plans, unplanned %v, %v", len(plans), unplanned, err)
+	}
+
+	for name, c := range map[string]cluster{"free": newCluster(), "about to be free": newCluster(), "freed by a plan": newCluster()} {
+		switch name {
+		case "freed by a plan":
+			c.node("n", 24, 24)
+			c.run("a", "n/gpu-0", 20, 0, 0)
+			c.block("planned", 10, 0, 2).Annotations[useUUIDAnnotation] = "n/gpu-0"
+			c.run("b", "n/gpu-1", 4, 0, 0).Spec.NodeName = ""
+			c.block("fits", 12, 0, 1).Annotations[useUUIDAnnotation] = "n/gpu-0"
+			c.block("full", 12, 0, 0).Annotations[useUUIDAnnotation] = "n/gpu-0"
+		case "about to be free":
+			c.node("n", 36)
+			c.run("a", "n/gpu-0", 16, 0, 0).DeletionTimestamp = ptr.To(metav1.NewTime(now))
+			c.block("fits", 20, 0, 1)
+			c.block("full", 20, 0, 0)
+		default:
+			c.node("n", 36)
+			c.block("fits", 20, 0, 1)
+			c.block("full", 20, 0, 0)
+		}
+		if _, unplanned, _ := Find(context.Background(), cfg, c.Snapshot, anyPod, now); len(unplanned) != 1 || unplanned[0].Name != "full" {
+			t.Errorf("%s: two Pods for one room: unplanned %v", name, unplanned)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -509,6 +541,15 @@ func TestPlans(t *testing.T) {
 			c.block("second", 12, 0, 0).Annotations[useUUIDAnnotation] = "n/gpu-0,n/gpu-2"
 			return c
 		}, 1, []string{"first: free n/gpu-0, a n/gpu-0>n/gpu-1"}},
+		"a Pod that fits keeps its room": {func() cluster {
+			c := newCluster()
+			c.node("n", 36, 36)
+			c.run("a", "n/gpu-0", 24, 0, 0)
+			c.run("b", "n/gpu-1", 8, 0, 0)
+			c.block("fits", 12, 0, 1)
+			c.block("train", 30, 0, 0)
+			return c
+		}, 1, nil},
 		"an earlier plan fills the target": {func() cluster {
 			c := newCluster()
 			c.node("n", 24, 24, 24)
