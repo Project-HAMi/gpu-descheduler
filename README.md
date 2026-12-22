@@ -115,6 +115,7 @@ spec:
   gpuDevices:
     - gpu-0                      # or gpu-0/70
   evictPod: my-job-6cd5964877-zdb5z   # optional, Pod in the same namespace
+  ttlSeconds: 600                # optional, no limit without it
 ```
 
 ```bash
@@ -134,6 +135,10 @@ If the eviction is refused, for example by a PodDisruptionBudget, the placement 
 An evicted Job Pod counts against the Job's `backoffLimit`, unless the Job's `podFailurePolicy` ignores the `DisruptionTarget` condition.
 
 The freed capacity is not reserved. Another Pod can take it before the replacement is scheduled. See [#10](https://github.com/Project-HAMi/gpu-descheduler/issues/10). A reservation in the HAMi scheduler is planned in [Project-HAMi/HAMi#3541](https://github.com/Project-HAMi/HAMi/issues/3541).
+
+### Expiry
+
+With `ttlSeconds` a placement fails with the reason `Expired` when no Pod used it that long after its creation. If its Pod exists but could not be scheduled by then, the descheduler removes the GPU pin it set, so the Pod can run on any GPU. The placement stays as a record.
 
 ### Phases
 

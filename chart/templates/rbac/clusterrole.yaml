@@ -9,10 +9,10 @@ rules:
 - apiGroups: ["scheduling.hami.placement.com"]
   resources: ["hamipodplacements/status"]
   verbs: ["update"]
-# Pod query
+# Pod query. patch takes the GPU pin off a Pod whose placement expired
 - apiGroups: [""]
   resources: ["pods"]
-  verbs: ["get","list","watch"]
+  verbs: ["get","list","watch","patch"]
 # Pod Eviction permission - critical for handleEvictPod
 # Note: Eviction is a subresource of Pod, in the core API group ("") not the policy group
 - apiGroups: [""]

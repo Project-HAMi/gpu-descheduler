@@ -115,6 +115,7 @@ spec:
   gpuDevices:
     - gpu-0                      # 或 gpu-0/70
   evictPod: my-job-6cd5964877-zdb5z   # 可选，同一命名空间里的 Pod
+  ttlSeconds: 600                # 可选，不设置则没有时限
 ```
 
 ```bash
@@ -134,6 +135,10 @@ Pod 保留自己的终止宽限期。比 placement 更新的 Pod 不会被驱逐
 被驱逐的 Job Pod 会计入 Job 的 `backoffLimit`，除非 Job 的 `podFailurePolicy` 忽略 `DisruptionTarget` 条件。
 
 释放出来的容量不会预留。新 Pod 调度之前，别的 Pod 可能先占用。见 [#10](https://github.com/Project-HAMi/gpu-descheduler/issues/10)。HAMi 调度器中的容量预留计划在 [Project-HAMi/HAMi#3541](https://github.com/Project-HAMi/HAMi/issues/3541) 中实现。
+
+### 过期
+
+设置 `ttlSeconds` 后，如果创建后这么久还没有 Pod 使用 placement，它会失败，原因是 `Expired`。如果它的 Pod 已存在但到时仍无法调度，descheduler 会移除它设置的 GPU 绑定，让 Pod 可以在任意 GPU 上运行。placement 会作为记录保留。
 
 ### 阶段
 
