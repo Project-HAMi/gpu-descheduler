@@ -115,6 +115,8 @@ type Runner struct {
 	report atomic.Pointer[Report]
 	// reported is the plan ID last reported per blocked Pod, empty without a plan.
 	reported map[types.UID]string
+	// gated is when a Pending Pod last had a scheduling gate in a run.
+	gated map[types.UID]time.Time
 }
 
 // Start runs until ctx ends.
@@ -157,7 +159,17 @@ func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error 
 	if err != nil {
 		return err
 	}
+	gated := map[types.UID]time.Time{}
+	for _, p := range s.Pending {
+		if len(p.Spec.SchedulingGates) > 0 {
+			gated[p.UID] = now
+		} else if last, ok := r.gated[p.UID]; ok {
+			gated[p.UID] = last
+		}
+	}
+	r.gated = gated
 	plans, unplanned, err := planner.Find(ctx, planner.Config{
+		Gated:      gated,
 		MinPending: r.Config.MinPending.Duration, MaxMoves: r.Config.MaxMovesPerPlan,
 		SchedulerName: hami.SchedulerName, GPUPolicy: hami.GPUPolicy,
 	}, s, eligible, now)
