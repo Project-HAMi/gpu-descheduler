@@ -310,16 +310,22 @@ func unschedulable(pod *corev1.Pod) bool {
 	})
 }
 
-// unpin lets HAMi put the Pod on any GPU. It leaves a pin alone that is not the
-// one from the webhook.
+// unpin lets HAMi put the Pod on any GPU its user allows. It leaves a pin alone
+// that is not the one from the webhook.
 func (r *PlacementReconciler) unpin(ctx context.Context, pod *corev1.Pod) error {
 	placed := pod.Annotations[placementAnnotation]
 	pin := placed[:max(strings.LastIndex(placed, ","), 0)]
+	original, pinned := pod.Annotations[cache.OriginalPinAnnotation]
 	free := pod.DeepCopy()
-	maps.DeleteFunc(free.Annotations, func(key, value string) bool {
-		return pin != "" && value == pin && strings.Contains(key, "/use-gpu")
-	})
-	if len(free.Annotations) == len(pod.Annotations) {
+	for key, value := range pod.Annotations {
+		if pin == "" || value != pin || !strings.Contains(key, "/use-") {
+			continue
+		}
+		if delete(free.Annotations, key); pinned {
+			free.Annotations[key] = original
+		}
+	}
+	if maps.Equal(free.Annotations, pod.Annotations) {
 		return nil
 	}
 	klog.InfoS("Removing the GPU pin", "pod", klog.KObj(pod), "gpus", pin)

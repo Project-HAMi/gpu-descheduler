@@ -98,7 +98,9 @@ kubectl apply -f chart/templates/crd/hamipodplacement.yaml
 
 A placement is used by one Pod. That Pod must use `schedulerName: hami-scheduler` and match `podSelector`. When several placements match a Pod, the oldest one is used. The placement status and the annotation `hami.placement.com/placement-ref` on the Pod record the use, so a restart does not offer the placement again.
 
-If the Pod is refused later in the same request, for example by a quota, the placement is offered again after a minute. If the target GPU is gone when the Pod is created, the Pod is created without the placement and the client gets a warning.
+If the Pod is refused later in the same request, for example by a quota, the placement is offered again after a minute. If the target GPU is gone when the Pod is created, the next matching placement is used, or none, and the client gets a warning.
+
+A placement overrides a GPU pin that the Pod already has, such as `nvidia.com/use-gpuuuid`. The old value is kept in the annotation `hami.placement.com/original-pin`, and automatic defragmentation does not move such a Pod.
 
 ```yaml
 apiVersion: scheduling.hami.placement.com/v1
@@ -144,7 +146,7 @@ The webhook does not check who calls it. A client that reaches port 8443 can use
 
 ### Expiry
 
-Needs a version after 0.0.3. With `ttlSeconds` a placement fails with the reason `Expired` when no Pod used it that long after its creation. If its Pod exists but could not be scheduled by then, the descheduler removes the GPU pin it set, so the Pod can run on any GPU. With `evictPod` the time starts again once the old Pod is gone. The placement stays as a record.
+Needs a version after 0.0.3. With `ttlSeconds` a placement fails with the reason `Expired` when no Pod used it that long after its creation. If its Pod exists but could not be scheduled by then, the descheduler removes the GPU pin it set, so the Pod can run on any GPU, or on those of its own pin if it had one. With `evictPod` the time starts again once the old Pod is gone. The placement stays as a record.
 
 ### Phases
 

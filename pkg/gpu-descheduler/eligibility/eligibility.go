@@ -26,6 +26,8 @@ const (
 	// placementAnnotation is set by the webhook when it pins a replacement Pod
 	// with useUUIDAnnotation.
 	placementAnnotation = "hami.placement.com/placement"
+	// originalPinAnnotation keeps the pin of the user that the webhook replaced.
+	originalPinAnnotation = "hami.placement.com/original-pin"
 )
 
 // The pins mirror HAMi's pkg/device/nvidia. A Pod that sets one chose its GPU
@@ -36,6 +38,7 @@ var pinAnnotations = []string{
 	"nvidia.com/use-gputype",
 	"nvidia.com/nouse-gputype",
 	"nvidia.com/numa-bind",
+	originalPinAnnotation,
 }
 
 // Reason says why a Pod may not move. None means it may.

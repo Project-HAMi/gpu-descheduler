@@ -7,6 +7,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
@@ -87,7 +88,9 @@ func blockedPods(cfg Config, s *snapshot.Snapshot, now time.Time) []snapshot.Pen
 	var blocked []snapshot.PendingPod
 	for _, p := range s.Pending {
 		since, ok := unschedulableSince(p.Pod)
-		_, placed := p.Annotations[placementAnnotation]
+		// The controller takes the pin off when the placement expires.
+		pin := p.Annotations[useUUIDAnnotation]
+		placed := pin != "" && strings.HasPrefix(p.Annotations[placementAnnotation], pin+",")
 		if ok && now.Sub(since) >= cfg.MinPending && p.Spec.SchedulerName == cfg.SchedulerName && !placed &&
 			p.Status.NominatedNodeName == "" && !s.Quotas[p.Namespace] && modelled(cfg.GPUPolicy, s, p.Pod) {
 			blocked = append(blocked, p)

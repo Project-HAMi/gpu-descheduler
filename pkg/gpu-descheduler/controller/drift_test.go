@@ -43,7 +43,7 @@ func TestEditingConsumedPlacementFails(t *testing.T) {
 		cache.UnmarkReqIDConsumed(pl.Namespace, pl.Spec.ReqID)
 	})
 	pod := podWithLabels("edited-pod", map[string]string{"app": "edited"})
-	if _, ok := cache.FindPlacementForPod(pod); !ok {
+	if !cache.Consume(pl, pod) {
 		t.Fatal("placement was not consumed")
 	}
 

@@ -14,7 +14,8 @@ import (
 )
 
 // NewPlacement returns the placement that moves the Pod to another GPU of its
-// node. Only the Pod's replacement matches it.
+// node. For a StatefulSet only the Pod's replacement matches it, otherwise any
+// new Pod of the workload does.
 func NewPlacement(ctx context.Context, c kubernetes.Interface, pod *corev1.Pod, planID string, gpu uint, ttl time.Duration) (*placementv1.HamiPodPlacement, error) {
 	selector, err := replacementSelector(ctx, c, pod)
 	if err != nil {

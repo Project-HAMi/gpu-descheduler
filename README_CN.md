@@ -98,7 +98,9 @@ kubectl apply -f chart/templates/crd/hamipodplacement.yaml
 
 一个 placement 只给一个 Pod 用。这个 Pod 必须使用 `schedulerName: hami-scheduler`，并匹配 `podSelector`。多个 placement 匹配同一个 Pod 时，使用最早创建的那个。placement 的 status 和 Pod 上的注解 `hami.placement.com/placement-ref` 会记录它已被使用，所以重启后也不会再给别的 Pod 用。
 
-如果 Pod 在同一请求的后续阶段被拒绝，比如被配额拒绝，placement 会在一分钟后重新可用。如果创建 Pod 时目标 GPU 已不存在，Pod 会在不使用 placement 的情况下创建，客户端会收到警告。
+如果 Pod 在同一请求的后续阶段被拒绝，比如被配额拒绝，placement 会在一分钟后重新可用。如果创建 Pod 时目标 GPU 已不存在，会使用下一个匹配的 placement，没有则不使用，客户端会收到警告。
+
+placement 会覆盖 Pod 自带的 GPU 绑定，例如 `nvidia.com/use-gpuuuid`。原来的值保存在注解 `hami.placement.com/original-pin` 里，自动碎片整理不会移动这样的 Pod。
 
 ```yaml
 apiVersion: scheduling.hami.placement.com/v1
@@ -144,7 +146,7 @@ webhook 不检查调用者。能访问 8443 端口的客户端，只要知道 Po
 
 ### 过期
 
-需要 0.0.3 之后的版本。设置 `ttlSeconds` 后，如果创建后这么久还没有 Pod 使用 placement，它会失败，原因是 `Expired`。如果它的 Pod 已存在但到时仍无法调度，descheduler 会移除它设置的 GPU 绑定，让 Pod 可以在任意 GPU 上运行。设置了 `evictPod` 时，旧 Pod 消失后重新计时。placement 会作为记录保留。
+需要 0.0.3 之后的版本。设置 `ttlSeconds` 后，如果创建后这么久还没有 Pod 使用 placement，它会失败，原因是 `Expired`。如果它的 Pod 已存在但到时仍无法调度，descheduler 会移除它设置的 GPU 绑定，让 Pod 可以在任意 GPU 上运行；如果 Pod 自带绑定，则恢复原来的绑定。设置了 `evictPod` 时，旧 Pod 消失后重新计时。placement 会作为记录保留。
 
 ### 阶段
 

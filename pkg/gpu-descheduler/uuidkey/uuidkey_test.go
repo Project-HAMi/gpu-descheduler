@@ -14,6 +14,14 @@ func TestBuild(t *testing.T) {
 		{"amd lower case vendor", "", "amd", "amd.com/use-gpu-uuid"},
 		{"vastai keeps its key", "", "VASTAI", "vastaitech.com/use-gpuuuid"},
 		{"metax keeps its key", "", "METAX", "metax-tech.com/use-gpuuuid"},
+		{"cambricon", "MLU370-X8", "unknown", "cambricon.com/use-gpuuuid"},
+		{"hygon", "HCU-K100", "unknown", "hygon.com/use-gpuuuid"},
+		{"kunlun", "XPU", "unknown", "baidu.com/use-gpuuuid"},
+		{"ascend", "Ascend910B3", "unknown", "hami.io/use-Ascend910B3-uuid"},
+		{"iluvatar V100", "MR-V100", "nvidia", "hami.io/use-MR-V100-uuid"},
+		{"iluvatar V150", "BI-V150", "unknown", "hami.io/use-BI-V150-uuid"},
+		{"aws", "AWSNeuron", "unknown", "aws.amazon.com/use-neuron-uuid"},
+		{"not pinnable", "GCU", "unknown", ""},
 		{"unknown vendor falls back to <vendor>.com", "", "acme", "acme.com/use-gpuuuid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

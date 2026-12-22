@@ -82,35 +82,17 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	// concurrent requests from consuming the same placement in between.
 	admitMu.Lock()
 	defer admitMu.Unlock()
-	cachedPlacement, found := cache.PeekPlacementForPod(pod)
-
-	klog.InfoS("[CACHE_LOOKUP] Cache lookup result (authoritative source)",
-		"namespace", pod.Namespace,
-		"podName", pod.Name,
-		"foundInCache", found,
-		"cachedPlacementName", func() string {
-			if cachedPlacement != nil {
-				return cachedPlacement.Name
-			}
-			return "<nil>"
-		}(),
-		"note", "Active cache represents all available placements. No API fallback needed.")
-
 	var placement *placementv1.HamiPodPlacement
-	if found && cachedPlacement != nil {
-		placement = cachedPlacement
-		klog.InfoS("[PLACEMENT_FROM_CACHE] Using matching placement from cache",
-			"namespace", pod.Namespace,
-			"podName", pod.Name,
-			"placementName", placement.Name,
-			"reqID", placement.Spec.ReqID,
-			"targetNode", placement.Spec.NodeName)
-	} else if !found {
-		klog.InfoS("[NO_PLACEMENT_IN_CACHE] No available placement in active cache",
-			"namespace", pod.Namespace,
-			"podName", pod.Name,
-			"reason", "All placements have been consumed or none exist for this pod",
-			"action", "Allowing normal scheduling without placement annotations")
+	var gpuUUIDs, warnings []string
+	var annotationKey string
+	for _, pl := range cache.PlacementsForPod(pod) {
+		var err error
+		if gpuUUIDs, annotationKey, err = m.resolveGPUDeviceUUIDsWithKey(pl.Spec.NodeName, pl.Spec.GPUDevices); err == nil {
+			placement = pl
+			break
+		}
+		klog.ErrorS(err, "Placement does not resolve, trying the next one", "namespace", pod.Namespace, "podName", pod.Name, "placement", pl.Name)
+		warnings = append(warnings, fmt.Sprintf("HamiPodPlacement %s was not applied: %v", pl.Name, err))
 	}
 
 	if placement == nil {
@@ -118,7 +100,7 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 			"namespace", pod.Namespace,
 			"podName", pod.Name,
 			"podLabels", pod.Labels)
-		return admission.Allowed("no matching placement - cache is authoritative")
+		return admission.Allowed("no matching placement - cache is authoritative").WithWarnings(warnings...)
 	}
 
 	klog.InfoS("[PLACEMENT_SELECTED] Selected placement for annotation injection",
@@ -140,60 +122,20 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		"placement", placement.Namespace+"/"+placement.Name,
 		"note", "Pod UID will be available after creation in Controller phase")
 
-	klog.InfoS("[CLUSTER_STATE_CHECK] Checking if ClusterState is available",
-		"isNil", m.ClusterState == nil)
-
-	if m.ClusterState != nil {
-		gpuUUIDs, annotationKey, err := m.resolveGPUDeviceUUIDsWithKey(placement.Spec.NodeName, placement.Spec.GPUDevices)
-		if err != nil {
-			klog.ErrorS(err, "Placement does not resolve, admitting the Pod without it", "namespace", pod.Namespace, "podName", pod.Name, "placement", placement.Name)
-			return admission.Allowed("placement does not resolve").WithWarnings(fmt.Sprintf("HamiPodPlacement %s was not applied: %v", placement.Name, err))
-		}
-
-		nodeName := placement.Spec.NodeName
-
-		if len(gpuUUIDs) > 0 && nodeName != "" {
-			// GPU UUID Annotation
-			if annotationKey != "" {
-				annotations[annotationKey] = strings.Join(gpuUUIDs, ",")
-				klog.V(3).InfoS("Resolved GPU UUIDs from device indices",
-					"nodeName", nodeName,
-					"deviceSpecs", placement.Spec.GPUDevices,
-					"annotationKey", annotationKey,
-					"resolvedUUIDs", gpuUUIDs)
-			}
-
-			// Placement Annotation (contains GPU UUID + node name)
-			placementValue := fmt.Sprintf("%s,%s", strings.Join(gpuUUIDs, ","), nodeName)
-			annotations["hami.placement.com/placement"] = placementValue
-
-			klog.InfoS("[INJECT_PLACEMENT_ANNOTATION] Injecting placement composite annotation",
-				"namespace", pod.Namespace,
-				"podName", pod.Name,
-				"placementName", placement.Name,
-				"reqID", placement.Spec.ReqID,
-				"targetNode", nodeName,
-				"gpuUUIDs", gpuUUIDs,
-				"annotationKey", "hami.placement.com/placement",
-				"annotationValue", placementValue)
-
-			// Target node name (for debugging and validation)
-			annotations["hami.placement.com/target-node"] = nodeName
-
-			klog.V(3).InfoS("[INJECT_NODE_ANNOTATION] Injecting target node annotation",
-				"namespace", pod.Namespace,
-				"podName", pod.Name,
-				"targetNode", nodeName)
-		}
+	if pin, ok := pod.Annotations[annotationKey]; ok {
+		annotations[cache.OriginalPinAnnotation] = pin
 	}
+	uuids, nodeName := strings.Join(gpuUUIDs, ","), placement.Spec.NodeName
+	annotations[annotationKey] = uuids
+	annotations["hami.placement.com/placement"] = uuids + "," + nodeName
+	annotations["hami.placement.com/target-node"] = nodeName
 
 	if !dryRun {
 		// The API server no longer waits for this answer, so the Pod would not get the patch.
 		if ctx.Err() != nil {
 			return admission.Errored(http.StatusRequestTimeout, ctx.Err())
 		}
-		consumed, ok := cache.FindPlacementForPod(pod)
-		if !ok || consumed.Namespace != placement.Namespace || consumed.Name != placement.Name {
+		if !cache.Consume(placement, pod) {
 			klog.ErrorS(nil, "Placement changed while admitting the Pod, not patching",
 				"namespace", pod.Namespace, "podName", pod.Name, "placement", placement.Name)
 			return admission.Allowed("placement changed during admission")
@@ -205,11 +147,6 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		"podName", pod.Name,
 		"annotationCount", len(annotations),
 		"annotations", annotations)
-
-	if len(annotations) == 0 {
-		klog.Warningf("[NO_ANNOTATIONS] No annotations to inject namespace=%s pod=%s clusterStateNil=%v targetNode=%s gpuDevices=%v",
-			pod.Namespace, pod.Name, m.ClusterState == nil, placement.Spec.NodeName, placement.Spec.GPUDevices)
-	}
 
 	patches := buildAnnotationPatches(pod.Annotations, annotations)
 
@@ -234,6 +171,7 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		AdmissionResponse: admissionv1.AdmissionResponse{
 			Patch:     patchBytes,
 			PatchType: &pt,
+			Warnings:  warnings,
 			Allowed:   true,
 			Result: &metav1.Status{
 				Status: "Success",
@@ -346,6 +284,9 @@ func (m *PodMutator) resolveGPUDeviceUUIDsWithKey(nodeName string, deviceSpecs [
 
 		if annotationKey == "" {
 			annotationKey = uuidkey.Build(deviceInfo.Type, deviceInfo.DeviceVendor)
+		}
+		if annotationKey == "" {
+			validationErrors = append(validationErrors, fmt.Sprintf("gpuDevices[%d]: HAMi cannot pin a Pod to a device of type %s", i, deviceInfo.Type))
 		}
 
 		klog.V(3).InfoS("Resolved device index to UUID",

@@ -46,18 +46,29 @@ func TestAbandonedPlacementIsOfferedAgain(t *testing.T) {
 	t.Cleanup(func() { GetGlobalCache().Clear(); UnmarkReqIDConsumed("default", "abandoned") })
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}
 	for range 2 {
-		if _, ok := FindPlacementForPod(pod); !ok {
+		if !Consume(pl, pod) {
 			t.Fatal("not offered")
 		}
-		if _, ok := FindPlacementForPod(pod); ok {
+		if Consume(pl, pod) || len(PlacementsForPod(pod)) != 0 {
 			t.Fatal("offered while the Pod may still appear")
 		}
 		info := consumedReqIDs["default/abandoned"]
 		info.ConsumedAt = time.Now().Add(-2 * admissionGrace)
 		consumedReqIDs["default/abandoned"] = info
 	}
+	edited := pl.DeepCopy()
+	edited.Generation = 2
+	recreated := pl.DeepCopy()
+	recreated.UID = "other"
+	for _, now := range []*placementv1.HamiPodPlacement{edited, recreated} {
+		GetGlobalCache().AddOrUpdate(now)
+		if Consume(pl, pod) {
+			t.Fatalf("consumed an outdated placement, now %+v", now.ObjectMeta)
+		}
+	}
+	GetGlobalCache().AddOrUpdate(pl)
 	MarkReqIDConsumed("abandoned", "default", "p", "default", "pod", "Matched")
-	if _, ok := FindPlacementForPod(pod); ok {
+	if Consume(pl, pod) || len(PlacementsForPod(pod)) != 0 {
 		t.Fatal("offered although its Pod exists")
 	}
 }

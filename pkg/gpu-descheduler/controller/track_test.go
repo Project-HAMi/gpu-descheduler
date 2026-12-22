@@ -20,10 +20,11 @@ import (
 func (e *evictionEnv) use(name, app string) *corev1.Pod {
 	e.t.Helper()
 	pod := podWithLabels(name, map[string]string{"app": app})
-	pl, ok := cache.FindPlacementForPod(pod)
-	if !ok {
+	offered := cache.PlacementsForPod(pod)
+	if len(offered) == 0 || !cache.Consume(offered[0], pod) {
 		e.t.Fatalf("no placement offered to %s", name)
 	}
+	pl := offered[0]
 	pod.Annotations = map[string]string{
 		cache.PlacementRefAnnotation: cache.PlacementRef(pl),
 		placementAnnotation:          "GPU-0,GPU-1,k8s-node01", "nvidia.com/use-gpuuuid": "GPU-0,GPU-1",
@@ -218,7 +219,7 @@ func TestPlacementOfARefusedPodIsOfferedAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.use("refused", "web")
-		if _, ok := cache.PeekPlacementForPod(podWithLabels("retry", map[string]string{"app": "web"})); ok {
+		if len(cache.PlacementsForPod(podWithLabels("retry", map[string]string{"app": "web"}))) != 0 {
 			t.Fatal("offered while the first Pod may still appear")
 		}
 		time.Sleep(61 * time.Second)
@@ -234,7 +235,7 @@ func TestPlacementOfARefusedPodIsOfferedAgain(t *testing.T) {
 			t.Fatalf("status %+v, error %v", pl.Status, err)
 		}
 		pod := e.use("retry", "web")
-		if _, ok := cache.PeekPlacementForPod(podWithLabels("third", map[string]string{"app": "web"})); ok {
+		if len(cache.PlacementsForPod(podWithLabels("third", map[string]string{"app": "web"}))) != 0 {
 			t.Fatal("offered while the second Pod may still appear")
 		}
 		if err := e.client.Create(context.Background(), pod); err != nil {
