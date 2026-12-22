@@ -30,6 +30,9 @@ const (
 type Config struct {
 	// MinPending is how long a Pod has to be Unschedulable before it is planned for.
 	MinPending time.Duration
+	// Gated is when a Pod was last seen with a scheduling gate. Its condition
+	// keeps the time from before the gate was removed.
+	Gated map[types.UID]time.Time
 	// MaxMoves is the most Pods one plan moves, 1 to 3.
 	MaxMoves int
 	// SchedulerName is the scheduler name HAMi's Pods use.
@@ -91,7 +94,7 @@ func blockedPods(cfg Config, s *snapshot.Snapshot, now time.Time) []snapshot.Pen
 		// The controller takes the pin off when the placement expires.
 		pin := p.Annotations[useUUIDAnnotation]
 		placed := pin != "" && strings.HasPrefix(p.Annotations[placementAnnotation], pin+",")
-		if ok && now.Sub(since) >= cfg.MinPending && p.Spec.SchedulerName == cfg.SchedulerName && !placed &&
+		if ok && now.Sub(since) >= cfg.MinPending && now.Sub(cfg.Gated[p.UID]) >= cfg.MinPending && p.Spec.SchedulerName == cfg.SchedulerName && !placed &&
 			p.Status.NominatedNodeName == "" && !s.Quotas[p.Namespace] && modelled(cfg.GPUPolicy, s, p.Pod) {
 			blocked = append(blocked, p)
 		}

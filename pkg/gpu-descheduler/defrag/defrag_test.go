@@ -430,6 +430,31 @@ func TestStatefulSetWaitsForLowerOrdinals(t *testing.T) {
 	}
 }
 
+// Kueue holds a Pod back with a gate, and the condition keeps the time from then.
+func TestMinPendingStartsAfterTheGate(t *testing.T) {
+	ctx, now := context.Background(), time.Now()
+	r, _ := newRunner(t, dryRun, hami(), example()...)
+	c := r.Client.(client.Client)
+	gate := func(gates ...corev1.PodSchedulingGate) {
+		var p corev1.Pod
+		if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "train-0"}, &p); err != nil {
+			t.Fatal(err)
+		}
+		p.Spec.SchedulingGates = gates
+		if err := c.Update(ctx, &p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate(corev1.PodSchedulingGate{Name: "kueue.x-k8s.io/admission"})
+	for i, want := range []int{0, 0, 1} { // minPending is 2m
+		report := &Report{}
+		if err := r.plan(ctx, report, now.Add(time.Duration(i)*time.Minute)); err != nil || len(report.Plans) != want {
+			t.Errorf("minute %d: got %+v, error %v, want %d plans", i, report.Plans, err, want)
+		}
+		gate()
+	}
+}
+
 // TestNewPlacement has all the cases.
 func TestPodThatIsNotReplacedStays(t *testing.T) {
 	for backoffLimit, want := range map[int32]int{0: 0, 1: 1} {
