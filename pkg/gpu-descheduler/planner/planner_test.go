@@ -62,6 +62,7 @@ func requests(gb, cores int64) []device.ContainerDeviceRequest {
 func (c cluster) run(name, gpu string, gb, cores int64, priority int32) *snapshot.AllocatedPod {
 	node, _, _ := strings.Cut(gpu, "/")
 	p := newPod(name, priority)
+	p.Spec.NodeName = node
 	g := c.Nodes[node].GPUs[gpu]
 	g.UsedSlots++
 	g.UsedMem += gb << 10
@@ -286,6 +287,17 @@ func TestNoPlan(t *testing.T) {
 	}
 	c = newCluster()
 	c.node("n", 36, 36)
+	c.run("a", "n/gpu-0", 10, 0, 0)
+	c.block("train", 30, 0, 0)
+	c.hold(c.block("refused", 99, 0, 0).Pod, "n/gpu-1", 10)
+	c.run("b", "n/gpu-1", 10, 0, 0)
+	c.Allocated[0].Spec.NodeName = ""
+	c.Allocated[2].Spec.NodeName = ""
+	if got := c.find(1); len(got) != 0 {
+		t.Errorf("Pods without a node cannot move: got %v", got)
+	}
+	c = newCluster()
+	c.node("n", 36, 36)
 	c.run("a", "n/gpu-0", 8, 0, 0)
 	c.run("b", "n/gpu-1", 12, 0, 0)
 	c.block("train", 26, 0, 0)
@@ -365,6 +377,18 @@ func TestPlans(t *testing.T) {
 			c.hold(c.Pending[0].Pod, "n/gpu-2", 30)
 			return c
 		}, 1, []string{examplePlan}},
+		"the own share is free for the next plan": {func() cluster {
+			c := newCluster()
+			c.node("m", 36, 36)
+			c.run("a", "m/gpu-0", 8, 0, 0)
+			c.run("b", "m/gpu-1", 10, 0, 0)
+			c.node("n", 30, 30)
+			c.run("d", "n/gpu-0", 5, 0, 0)
+			c.run("e", "n/gpu-1", 6, 0, 0)
+			c.hold(c.block("first", 36, 0, 9).Pod, "n/gpu-1", 24)
+			c.block("second", 30, 0, 0)
+			return c
+		}, 1, []string{"first: free m/gpu-0, a m/gpu-0>m/gpu-1", "second: free n/gpu-0, d n/gpu-0>n/gpu-1"}},
 		"best fit of each move": {func() cluster {
 			c := newCluster()
 			c.node("n", 36, 36, 36)

@@ -183,8 +183,9 @@ func held(p *snapshot.AllocatedPod, gpu *snapshot.GPU) usage {
 // add keeps the Pod if a replacement could run on this node.
 func (n *node) add(s *snapshot.Snapshot, p *snapshot.AllocatedPod) {
 	request, single := singleGPU(p.Requests)
-	// A quota that was lowered may refuse the replacement.
-	if !single || len(p.Devices) != 1 || s.Quotas[p.Namespace] || !replaceable(p.Pod) || !admits(n.Node, p.Pod) {
+	// Before it is bound there is nothing to restart. A quota that was lowered
+	// may refuse the replacement.
+	if !single || p.Spec.NodeName == "" || len(p.Devices) != 1 || s.Quotas[p.Namespace] || !replaceable(p.Pod) || !admits(n.Node, p.Pod) {
 		return
 	}
 	for _, gpu := range n.gpus {
@@ -276,6 +277,13 @@ func find(cfg Config, s *snapshot.Snapshot, nodes, later []*node, blocked snapsh
 	for _, m := range best.best {
 		m.pod.place(m.to, needs(m.pod.request, m.to))
 		moved[workload(m.pod.Pod)] = true
+	}
+	if own != nil {
+		for _, n := range nodes {
+			for _, gpu := range n.gpus {
+				release(gpu, held(own, gpu))
+			}
+		}
 	}
 	charge(best.free, needs(request, best.free))
 	best.node.running = append(best.node.running, blocked.Pod)
