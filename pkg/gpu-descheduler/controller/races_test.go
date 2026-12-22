@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -46,7 +47,7 @@ func TestRefusedEvictionIsNotRetried(t *testing.T) {
 				return c.SubResource(sub).Create(ctx, obj, subObj, opts...)
 			},
 		}).Build()
-	r := &PlacementReconciler{Client: c, Cache: cache.NewPlacementCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults}
+	r := &PlacementReconciler{Client: c, Cache: cache.NewPlacementCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults, Recorder: events.NewFakeRecorder(10)}
 	r.readyAt.Store(1)
 	key := types.NamespacedName{Namespace: "default", Name: "pdb"}
 	for i := 0; i < 3; i++ {

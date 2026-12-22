@@ -160,7 +160,7 @@ Needs a version after 0.0.3. With `ttlSeconds` a placement fails with the reason
 | `Completed` | The matching Pod is running on the target GPU. For GPUs other than NVIDIA only the node is checked |
 | `Failed` | Something went wrong, for example the Pod got another GPU. See `message`. |
 
-## Auto-defrag (dry run)
+## Auto-defrag
 
 Needs a version after 0.0.3.
 
@@ -180,6 +180,20 @@ A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the bl
 |--------|---------|
 | `hami_descheduler_defrag_blocked_pods` | Blocked Pods in the last run, NaN if it failed or auto-defrag is off |
 | `hami_descheduler_defrag_plans_total{result}` | `planned`: new or changed plans, `unplanned`: Pods that newly have none, `error`: failed runs |
+
+### Moving Pods
+
+With `defrag.mode=Execute` the descheduler also restarts the Pods. It creates a `HamiPodPlacement` for one Pod, waits until the replacement runs on its new GPU and then plans again, so that a plan of several moves is checked before each of them. The Pod gets a `Descheduled` event.
+
+The freed GPU is not reserved, so another Pod can take it before the blocked Pod does. HAMi's default `spread` policy makes that more likely, `binpack` less. After a failed move, or when the Pod is still blocked after `maxMovesPerPlan` moves, the blocked Pod gets a `DefragAborted` event and no Pod is moved for it until `cooldown` has passed. A Pod is never moved back.
+
+To stop, set the mode to `Disabled` and delete the placements:
+
+```bash
+kubectl delete hamipodplacements -A -l hami.io/defrag-plan
+```
+
+`hami_descheduler_pods_evicted_total{result,trigger}` counts the evictions, `result` is `evicted` or `refused` and `trigger` is `manual` or `defrag`.
 
 ## Debugging
 

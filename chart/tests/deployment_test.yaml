@@ -41,12 +41,12 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "replicaCount must be 1"
-  - it: refuses auto-defrag that moves Pods
+  - it: refuses an unknown auto-defrag mode
     set:
-      defrag.mode: Execute
+      defrag.mode: Move
     asserts:
       - failedTemplate:
-          errorPattern: "defrag.mode Execute is not supported"
+          errorPattern: "defrag.mode Move is not supported"
   - it: refuses auto-defrag without its defaults
     set:
       defrag:

@@ -18,6 +18,10 @@ rules:
 - apiGroups: [""]
   resources: ["pods/eviction"]
   verbs: ["create"]
+# Events on evicted and blocked Pods
+- apiGroups: ["events.k8s.io"]
+  resources: ["events"]
+  verbs: ["create","patch"]
 # GPUs HAMi registers on each Node
 - apiGroups: [""]
   resources: ["nodes"]
@@ -55,8 +59,13 @@ rules:
 - apiGroups: ["batch"]
   resources: ["jobs"]
   verbs: ["get"]
-# DefragPlanned events
-- apiGroups: ["events.k8s.io"]
-  resources: ["events"]
-  verbs: ["create","patch"]
+{{- end }}
+{{- if eq (.Values.defrag | default dict).mode "Execute" }}
+# One placement per move, for the replacement the ReplicaSet makes
+- apiGroups: ["scheduling.hami.placement.com"]
+  resources: ["hamipodplacements"]
+  verbs: ["create"]
+- apiGroups: ["apps"]
+  resources: ["replicasets"]
+  verbs: ["get"]
 {{- end }}

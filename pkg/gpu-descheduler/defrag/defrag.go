@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"maps"
@@ -106,7 +107,7 @@ type Alternative struct {
 // Runner plans every interval. The manager starts it on the leader only.
 type Runner struct {
 	Config     Config
-	Client     client.Reader // the manager's, it reads from informers
+	Client     client.Client // the manager's, it reads from informers
 	KubeClient kubernetes.Interface
 	Recorder   events.EventRecorder
 	// SchedulerNamespace and SchedulerService name HAMi's scheduler Service.
@@ -130,8 +131,10 @@ func (r *Runner) run(ctx context.Context) {
 	defer cancel()
 	now := time.Now()
 	report := &Report{LastRun: &now, Plans: []Plan{}, Unplanned: []string{}}
-	if err := r.plan(ctx, report, now); err != nil {
-		klog.ErrorS(err, "Defrag dry run failed")
+	if err := r.plan(ctx, report, now); errors.Is(err, errMoving) {
+		return
+	} else if err != nil {
+		klog.ErrorS(err, "Auto-defrag run failed")
 		plansTotal.WithLabelValues(resultError).Inc()
 		blockedPods.Set(math.NaN())
 		report.Error = err.Error()
@@ -140,6 +143,10 @@ func (r *Runner) run(ctx context.Context) {
 }
 
 func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error {
+	history, err := r.history(ctx, now)
+	if err != nil {
+		return err
+	}
 	hami, err := ReadHAMi(ctx, r.KubeClient, r.SchedulerNamespace, r.SchedulerService)
 	if err != nil {
 		return err
@@ -155,7 +162,7 @@ func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error 
 	nodes := labels.SelectorFromSet(hami.NodeSelector)
 	maps.DeleteFunc(s.Nodes, func(_ string, n *snapshot.Node) bool { return !nodes.Matches(labels.Set(n.Labels)) })
 
-	eligible, err := r.eligible(ctx, s, now)
+	eligible, err := r.eligible(ctx, s, history.stopped, now)
 	if err != nil {
 		return err
 	}
@@ -182,17 +189,25 @@ func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error 
 		reported[blocked.UID] = plan.ID
 		if r.reported[blocked.UID] != plan.ID {
 			plansTotal.WithLabelValues(resultPlanned).Inc()
-			klog.InfoS("Defrag dry run found a plan", "plan", plan)
+			klog.InfoS("Auto-defrag found a plan", "mode", r.Config.Mode, "plan", plan)
+			note := "Moving other Pods would make room on a GPU of node %s, see /api/v1/defrag/plans. Nothing is moved in dry run."
+			if r.Config.Mode == ModeExecute {
+				note = "Moving other Pods makes room on a GPU of node %s, see /api/v1/defrag/plans."
+			}
 			// Repeated events keep their first text, so it has no details that can change.
-			r.Recorder.Eventf(blocked, s.Nodes[plan.Node].Node, corev1.EventTypeNormal, "DefragPlanned", ModeDryRun,
-				"Moving other Pods would make room on a GPU of node %s, see /api/v1/defrag/plans. Nothing is moved in dry run.", plan.Node)
+			r.Recorder.Eventf(blocked, s.Nodes[plan.Node].Node, corev1.EventTypeNormal, "DefragPlanned", r.Config.Mode, note, plan.Node)
 		}
 	}
 	for _, pod := range unplanned {
 		report.Unplanned = append(report.Unplanned, pod.Namespace+"/"+pod.Name)
-		reported[pod.UID] = ""
-		if id, ok := r.reported[pod.UID]; !ok || id != "" {
+		why := history.stopped[pod.UID]
+		reported[pod.UID] = why
+		if id, ok := r.reported[pod.UID]; !ok || id != why {
 			plansTotal.WithLabelValues(resultUnplanned).Inc()
+			if why != "" {
+				klog.InfoS("Auto-defrag moves no more Pods for a Pod", "pod", klog.KObj(pod), "reason", why)
+				r.Recorder.Eventf(pod, nil, corev1.EventTypeWarning, "DefragAborted", r.Config.Mode, "No more Pods are moved for now: %s", why)
+			}
 		}
 	}
 	if err != nil {
@@ -208,11 +223,14 @@ func (r *Runner) plan(ctx context.Context, report *Report, now time.Time) error 
 		return fmt.Errorf("search for plans: %w", err)
 	}
 	blockedPods.Set(float64(len(plans) + len(unplanned)))
-	return nil
+	if r.Config.Mode != ModeExecute {
+		return nil
+	}
+	return r.move(ctx, s, plans, report.Plans, history)
 }
 
 // eligible collects what eligibility.Check needs to know about a Pod.
-func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, now time.Time) (planner.Eligible, error) {
+func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, stopped map[types.UID]string, now time.Time) (planner.Eligible, error) {
 	var namespaces corev1.NamespaceList
 	var budgets policyv1.PodDisruptionBudgetList
 	var placements placementv1.HamiPodPlacementList
@@ -272,6 +290,9 @@ func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, now time.Ti
 	candidates := map[types.UID]eligibility.Candidate{}
 	replaced := map[types.UID]bool{}
 	return func(p *snapshot.AllocatedPod, blocked *corev1.Pod) bool {
+		if stopped[blocked.UID] != "" {
+			return false
+		}
 		c, ok := candidates[p.UID]
 		if !ok {
 			c = eligibility.Candidate{Pod: p.Pod, NamespaceLabels: namespaceLabels[p.Namespace], PDBs: pdbs[p.Namespace]}

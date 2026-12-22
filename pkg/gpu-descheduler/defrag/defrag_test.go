@@ -164,7 +164,7 @@ func TestDryRun(t *testing.T) {
 	}
 
 	// The same GPU is freed by moving another Pod.
-	c := r.Client.(client.Client)
+	c := r.Client
 	if err := c.Delete(ctx, running("task3", 2, 8)); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestParseConfig(t *testing.T) {
 		}
 	}
 	for old, changed := range map[string]string{
-		`"DryRun"`:                         `"Execute"`,
+		`"DryRun"`:                         `"Move"`,
 		`"interval":"1m"`:                  `"interval":"0s"`,
 		`"minPending":"2m"`:                `"minPending":"-2m"`,
 		`"minPodAge":"10m"`:                `"minPodAge":"-1s"`,
@@ -377,6 +377,11 @@ func TestParseConfig(t *testing.T) {
 		flag := strings.Replace(dryRun, old, changed, 1)
 		if c, err := ParseConfig(flag); flag == dryRun || err == nil {
 			t.Errorf("%s: got %+v", flag, c)
+		}
+	}
+	for flag, valid := range map[string]bool{execute: true, strings.Replace(execute, `"30m"`, `"9m"`, 1): false} {
+		if c, err := ParseConfig(flag); (err == nil) != valid {
+			t.Errorf("%s: got %+v, %v", flag, c, err)
 		}
 	}
 }
@@ -434,7 +439,7 @@ func TestStatefulSetWaitsForLowerOrdinals(t *testing.T) {
 func TestMinPendingStartsAfterTheGate(t *testing.T) {
 	ctx, now := context.Background(), time.Now()
 	r, _ := newRunner(t, dryRun, hami(), example()...)
-	c := r.Client.(client.Client)
+	c := r.Client
 	gate := func(gates ...corev1.PodSchedulingGate) {
 		var p corev1.Pod
 		if err := c.Get(ctx, client.ObjectKey{Namespace: "team-a", Name: "train-0"}, &p); err != nil {

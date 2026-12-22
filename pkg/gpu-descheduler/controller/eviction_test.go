@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -38,6 +40,7 @@ type evictionEnv struct {
 	r       *PlacementReconciler
 	evicted []policyv1.Eviction
 	refuse  error
+	events  *events.FakeRecorder
 	// failStatus fails the next status write of this phase.
 	failStatus string
 }
@@ -48,7 +51,7 @@ func newEvictionEnv(t *testing.T, objs ...client.Object) *evictionEnv {
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), placementv1.AddToScheme(scheme)); err != nil {
 		t.Fatal(err)
 	}
-	e := &evictionEnv{t: t}
+	e := &evictionEnv{t: t, events: events.NewFakeRecorder(10)}
 	e.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&placementv1.HamiPodPlacement{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourceCreate: func(ctx context.Context, c client.Client, _ string, pod, eviction client.Object, _ ...client.SubResourceCreateOption) error {
@@ -66,7 +69,7 @@ func newEvictionEnv(t *testing.T, objs ...client.Object) *evictionEnv {
 				return c.SubResource(sub).Update(ctx, obj, opts...)
 			},
 		}).Build()
-	e.r = &PlacementReconciler{Client: e.client, Cache: cache.InitGlobalCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults}
+	e.r = &PlacementReconciler{Client: e.client, Cache: cache.InitGlobalCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults, Recorder: e.events}
 	e.r.readyAt.Store(1)
 	t.Cleanup(func() {
 		cache.GetGlobalCache().Clear()
@@ -218,6 +221,33 @@ func TestUnansweredEvictionIsRepeated(t *testing.T) {
 		e.refuse = nil
 		if _, err := e.reconcile("move"); err != nil || len(e.evicted) != 1 {
 			t.Fatalf("%v: %d evictions, error %v", unanswered, len(e.evicted), err)
+		}
+	}
+}
+
+func TestEvictionIsReported(t *testing.T) {
+	for _, tc := range []struct {
+		result, trigger string
+		answer          error
+	}{
+		{"evicted", "manual", nil}, {"evicted", "defrag", nil},
+		{"refused", "defrag", apierrors.NewTooManyRequests("budget", 0)},
+	} {
+		pl := movePlacement("move", "move-1", "old", "web")
+		if tc.trigger == "defrag" {
+			pl.Labels = map[string]string{defrag.PlanLabel: "plan"}
+		}
+		e := newEvictionEnv(t, pl, oldPod("old", "web", time.Hour))
+		e.refuse = tc.answer
+		before := testutil.ToFloat64(evictedPods.WithLabelValues(tc.result, tc.trigger))
+		if _, err := e.reconcile("move"); err != nil {
+			t.Fatal(err)
+		}
+		if got := testutil.ToFloat64(evictedPods.WithLabelValues(tc.result, tc.trigger)) - before; got != 1 {
+			t.Errorf("%s %s: counted %v", tc.trigger, tc.result, got)
+		}
+		if got := len(e.events.Events); (got == 1) != (tc.answer == nil) {
+			t.Errorf("%s %s: %d events", tc.trigger, tc.result, got)
 		}
 	}
 }

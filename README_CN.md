@@ -160,7 +160,7 @@ webhook 不检查调用者。能访问 8443 端口的客户端，只要知道 Po
 | `Completed` | 匹配的 Pod 正在目标 GPU 上运行。对于非 NVIDIA 的 GPU，只检查节点 |
 | `Failed` | 出错了，例如 Pod 分到了别的 GPU，原因见 `message` |
 
-## 自动碎片整理（dry run）
+## 自动碎片整理
 
 需要 0.0.3 之后的版本。
 
@@ -180,6 +180,20 @@ curl -s localhost:8083/api/v1/defrag/plans
 |------|------|
 | `hami_descheduler_defrag_blocked_pods` | 上次运行时被阻塞的 Pod 数，运行失败或自动碎片整理关闭时为 NaN |
 | `hami_descheduler_defrag_plans_total{result}` | `planned`：新的或变化的计划，`unplanned`：新出现的无计划 Pod，`error`：失败的运行 |
+
+### 移动 Pod
+
+设置 `defrag.mode=Execute` 后，descheduler 还会重启这些 Pod。它为一个 Pod 创建 `HamiPodPlacement`，等替代 Pod 在新 GPU 上运行后重新规划，因此包含多次移动的计划在每次移动前都会重新检查。被移动的 Pod 会收到 `Descheduled` 事件。
+
+腾出的 GPU 不会被预留，其他 Pod 可能在被阻塞的 Pod 之前占用它。HAMi 默认的 `spread` 策略会增加这种可能，`binpack` 则会降低。如果移动失败，或者移动 `maxMovesPerPlan` 次后 Pod 仍被阻塞，被阻塞的 Pod 会收到 `DefragAborted` 事件，在 `cooldown` 过去之前不再为它移动 Pod。Pod 不会被移回原处。
+
+要停止，请把模式设为 `Disabled` 并删除这些 placement：
+
+```bash
+kubectl delete hamipodplacements -A -l hami.io/defrag-plan
+```
+
+`hami_descheduler_pods_evicted_total{result,trigger}` 统计驱逐次数，`result` 为 `evicted` 或 `refused`，`trigger` 为 `manual` 或 `defrag`。
 
 ## 调试
 
