@@ -155,7 +155,7 @@ curl -s localhost:8083/api/v1/defrag/plans
 
 | 指标 | 含义 |
 |------|------|
-| `hami_descheduler_defrag_blocked_pods` | 上次运行时被阻塞的 Pod 数 |
+| `hami_descheduler_defrag_blocked_pods` | 上次运行时被阻塞的 Pod 数，运行失败时为 NaN |
 | `hami_descheduler_defrag_plans_total{result}` | `planned`：新的或变化的计划，`unplanned`：新出现的无计划 Pod，`error`：失败的运行 |
 
 ## 调试

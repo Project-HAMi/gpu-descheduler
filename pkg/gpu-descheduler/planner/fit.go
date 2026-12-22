@@ -26,6 +26,7 @@ const (
 	useTypeAnnotation   = "nvidia.com/use-gputype"
 	noUseTypeAnnotation = "nvidia.com/nouse-gputype"
 	modeAnnotation      = "nvidia.com/vgpu-mode"
+	numaAnnotation      = "nvidia.com/numa-bind"
 )
 
 // usage is what one Pod takes from a GPU.
@@ -137,9 +138,14 @@ func replaceable(pod *corev1.Pod) bool {
 
 // modelled reports whether the planner knows every constraint that can keep the
 // Pod from a node.
-func modelled(s *snapshot.Snapshot, pod *corev1.Pod) bool {
+func modelled(policy string, s *snapshot.Snapshot, pod *corev1.Pod) bool {
 	spec := &pod.Spec
 	if !replaceable(pod) || spec.HostNetwork {
+		return false
+	}
+	// With both, HAMi forgets a GPU that fits when it looks at another NUMA node.
+	if _, ok := pod.Annotations[numaAnnotation]; ok &&
+		util.PolicyContains(util.GetGPUSchedulerPolicyByPod(policy, pod), util.GPUSchedulerPolicyTopology) {
 		return false
 	}
 	if spec.Affinity != nil && spec.Affinity.PodAntiAffinity != nil &&

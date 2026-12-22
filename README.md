@@ -155,7 +155,7 @@ A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the bl
 
 | Metric | Meaning |
 |--------|---------|
-| `hami_descheduler_defrag_blocked_pods` | Blocked Pods in the last run |
+| `hami_descheduler_defrag_blocked_pods` | Blocked Pods in the last run, NaN if it failed |
 | `hami_descheduler_defrag_plans_total{result}` | `planned`: new or changed plans, `unplanned`: Pods that newly have none, `error`: failed runs |
 
 ## Debugging

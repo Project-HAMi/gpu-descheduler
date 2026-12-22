@@ -60,6 +60,9 @@ func ParseConfig(flag string) (Config, error) {
 	if c.PodSelector == nil || pods.Empty() {
 		return c, errors.New("podSelector must not be empty, Pods opt in to a restart")
 	}
+	if c.NamespaceSelector == nil {
+		return c, errors.New("namespaceSelector must be set, {} selects every namespace")
+	}
 	namespaces, err := metav1.LabelSelectorAsSelector(c.NamespaceSelector)
 	if err != nil {
 		return c, fmt.Errorf("namespaceSelector: %w", err)
