@@ -104,6 +104,7 @@ func TestCheck(t *testing.T) {
 			c.Pod.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-10 * time.Minute))
 		}, want: None},
 
+		{name: "a sibling has to be Ready first", change: func(c *Candidate) { c.WaitsForSibling = true }, want: NotReady},
 		{name: "no GPU", change: func(c *Candidate) { c.Devices = nil }, want: NotSingleGPU},
 		{name: "two GPUs", change: func(c *Candidate) {
 			c.Devices = append(c.Devices, Device{UUID: "GPU-1", Mode: HamiCoreMode})

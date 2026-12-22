@@ -399,3 +399,43 @@ func TestChartDefaults(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// onlyTask3 lets no other Pod of the example move.
+func onlyTask3() []client.Object {
+	objects := example()
+	delete(objects[3].GetLabels(), "hami.io/defrag-opt-in")
+	delete(objects[4].GetLabels(), "hami.io/defrag-opt-in")
+	return objects
+}
+
+// The controller of an ordered StatefulSet waits for every lower ordinal.
+func TestStatefulSetWaitsForLowerOrdinals(t *testing.T) {
+	for sibling, want := range map[string]int{"db-9": 0, "db-11": 1} {
+		objects := onlyTask3()
+		moved, other := objects[5].(*corev1.Pod), running(sibling, 0, 1)
+		moved.Name = "db-10"
+		other.Status.Conditions = nil
+		for _, p := range []*corev1.Pod{moved, other} {
+			p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "db", UID: "db", Controller: ptr.To(true)}}
+		}
+		r, _ := newRunner(t, dryRun, hami(), append(objects, other)...)
+		r.run(context.Background())
+		if report, _ := get(t, r); len(report.Plans) != want {
+			t.Errorf("%s is not ready: got %+v, want %d plans", sibling, report, want)
+		}
+	}
+}
+
+// The placement selects only the moved Pod's replacement, the cooldown is for all.
+func TestCooldownOfSiblings(t *testing.T) {
+	for owner, want := range map[string]int{"rs-task3": 0, "other": 1} {
+		pl := &placementv1.HamiPodPlacement{ObjectMeta: metav1.ObjectMeta{Name: "move", Namespace: "team-b", Labels: map[string]string{ownerLabel: owner}}}
+		pl.Spec.PodSelector.MatchLabels = map[string]string{"app": "replacement"}
+		pl.Status.Phase, pl.Status.EvictedAt = "Failed", ptr.To(ago(time.Minute))
+		r, _ := newRunner(t, dryRun, hami(), append(onlyTask3(), pl)...)
+		r.run(context.Background())
+		if report, _ := get(t, r); len(report.Plans) != want {
+			t.Errorf("%s moved: got %+v, want %d plans", owner, report, want)
+		}
+	}
+}

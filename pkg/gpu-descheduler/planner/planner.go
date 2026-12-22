@@ -148,12 +148,13 @@ func simulate(s *snapshot.Snapshot) []*node {
 			gpu := *g
 			n.gpus = append(n.gpus, &gpu)
 		}
+		free := n.freeRequests()
 		slices.SortFunc(n.gpus, func(a, b *snapshot.GPU) int {
 			return cmp.Or(cmp.Compare(a.Index, b.Index), cmp.Compare(a.ID, b.ID))
 		})
 		for i := range s.Allocated {
 			if p := &s.Allocated[i]; p.Node == name {
-				n.add(s, p)
+				n.add(s, p, free)
 			}
 		}
 		slices.SortFunc(n.pods, func(a, b *pod) int {
@@ -197,11 +198,11 @@ func held(p *snapshot.AllocatedPod, gpu *snapshot.GPU) usage {
 }
 
 // add keeps the Pod if a replacement could run on this node.
-func (n *node) add(s *snapshot.Snapshot, p *snapshot.AllocatedPod) {
+func (n *node) add(s *snapshot.Snapshot, p *snapshot.AllocatedPod, free corev1.ResourceList) {
 	request, single := singleGPU(p.Requests)
 	// Before it is bound there is nothing to restart. A quota that was lowered
 	// may refuse the replacement.
-	if !single || p.Spec.NodeName == "" || len(p.Devices) != 1 || s.Quotas[p.Namespace] || !replaceable(p.Pod) || !admits(n.Node, p.Pod) {
+	if !single || p.Spec.NodeName == "" || len(p.Devices) != 1 || s.Quotas[p.Namespace] || !replaceable(p.Pod) || !admits(n.Node, p.Pod) || !fitsAgain(s.Config, p.Pod, free) {
 		return
 	}
 	for _, gpu := range n.gpus {
@@ -298,7 +299,7 @@ func find(ctx context.Context, cfg Config, s *snapshot.Snapshot, nodes, later []
 	var found []*search
 	for _, search := range searches {
 		for limit := 1; limit <= min(max(cfg.MaxMoves, 1), maxMoves) && search.best == nil; limit++ {
-			search.makeRoom(search.free, limit, search.fitsBlocked, search.keepBest)
+			search.makeRoom(search.free, limit, search.want(), search.keepBest)
 		}
 		if search.best != nil {
 			found = append(found, search)
@@ -379,21 +380,53 @@ type search struct {
 	cost  cost
 }
 
-func (s *search) fitsBlocked() bool {
-	gpu := *s.free
-	release(&gpu, s.own)
-	return fits(s.policy, s.blocked, s.request, &gpu)
+// want is a Pod that needs room on a GPU. It holds own there already.
+type want struct {
+	pod     *corev1.Pod
+	request device.ContainerDeviceRequest
+	own     usage
 }
 
-// makeRoom calls next with the moves left for every way to make ready true by
+func (s *search) want() want { return want{s.blocked, s.request, s.own} }
+
+func (s *search) fitsBlocked() bool { return s.fitsWithout(s.free, s.want(), usage{}) }
+
+// fitsWithout reports whether the Pod fits once the GPU gives back gone.
+func (s *search) fitsWithout(gpu *snapshot.GPU, w want, gone usage) bool {
+	left := *gpu
+	release(&left, w.own)
+	release(&left, gone)
+	return fits(s.policy, w.pod, w.request, &left)
+}
+
+// most returns at least what moving limit Pods off the GPU can free.
+func (s *search) most(gpu *snapshot.GPU, limit int) usage {
+	var mem, cores []int64
+	for _, p := range s.pods {
+		if p.gpu == gpu && !s.moved[workload(p.Pod)] {
+			mem, cores = append(mem, p.used.mem), append(cores, p.used.cores)
+		}
+	}
+	limit = min(limit, len(mem))
+	top := func(values []int64) (sum int64) {
+		slices.Sort(values)
+		for _, v := range values[len(values)-limit:] {
+			sum += v
+		}
+		return sum
+	}
+	return usage{int64(limit), top(mem), top(cores)}
+}
+
+// makeRoom calls next with the moves left for every way to fit w on gpu by
 // moving at most limit Pods, the first of them off gpu. A target that is too
 // full is made room on first.
-func (s *search) makeRoom(gpu *snapshot.GPU, limit int, ready func() bool, next func(limit int)) {
-	if ready() {
+func (s *search) makeRoom(gpu *snapshot.GPU, limit int, w want, next func(limit int)) {
+	if s.fitsWithout(gpu, w, usage{}) {
 		next(limit)
 		return
 	}
-	if limit == 0 || s.ctx.Err() != nil {
+	if s.ctx.Err() != nil || !s.fitsWithout(gpu, w, s.most(gpu, limit)) {
 		return
 	}
 	for _, p := range s.pods {
@@ -406,11 +439,11 @@ func (s *search) makeRoom(gpu *snapshot.GPU, limit int, ready func() bool, next 
 			if to == gpu || to == s.free {
 				continue
 			}
-			s.makeRoom(to, limit-1, func() bool { return fits(s.policy, p.Pod, p.request, to) }, func(limit int) {
+			s.makeRoom(to, limit-1, want{pod: p.Pod, request: p.request}, func(limit int) {
 				used := p.used
 				p.place(to, needs(p.request, to))
 				s.steps = append(s.steps, step{pod: p, from: gpu, to: to, left: to.Devmem - to.UsedMem})
-				s.makeRoom(gpu, limit, ready, next)
+				s.makeRoom(gpu, limit, w, next)
 				p.place(gpu, used)
 				s.steps = s.steps[:len(s.steps)-1]
 			})

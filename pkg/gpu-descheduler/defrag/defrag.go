@@ -1,6 +1,7 @@
 package defrag
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -232,6 +234,28 @@ func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, now time.Ti
 		note(p.Pod)
 	}
 
+	// A StatefulSet can wait for a lower ordinal before it replaces a Pod.
+	firstNotReady := map[types.UID]string{}
+	notReady := func(pod *corev1.Pod) {
+		owner := metav1.GetControllerOf(pod)
+		if owner == nil || owner.Kind != "StatefulSet" || slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}) {
+			return
+		}
+		if first, ok := firstNotReady[owner.UID]; !ok || lowerOrdinal(pod.Name, first) {
+			firstNotReady[owner.UID] = pod.Name
+		}
+	}
+	for _, pods := range s.Pods {
+		for _, pod := range pods {
+			notReady(pod)
+		}
+	}
+	for _, p := range s.Pending {
+		notReady(p.Pod)
+	}
+
 	candidates := map[types.UID]eligibility.Candidate{}
 	return func(p *snapshot.AllocatedPod, blocked *corev1.Pod) bool {
 		c, ok := candidates[p.UID]
@@ -239,6 +263,8 @@ func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, now time.Ti
 			c = eligibility.Candidate{Pod: p.Pod, NamespaceLabels: namespaceLabels[p.Namespace], PDBs: pdbs[p.Namespace]}
 			if owner := metav1.GetControllerOf(p); owner != nil {
 				c.LastMove = lastMove[owner.UID]
+				first, ok := firstNotReady[owner.UID]
+				c.WaitsForSibling = ok && lowerOrdinal(first, p.Name)
 			}
 			for _, d := range p.Devices {
 				c.Devices = append(c.Devices, eligibility.Device{UUID: d.UUID, Mode: s.Nodes[p.Node].GPUs[d.UUID].Mode})
@@ -252,16 +278,23 @@ func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, now time.Ti
 	}, nil
 }
 
+// lowerOrdinal compares two Pod names of one StatefulSet.
+func lowerOrdinal(a, b string) bool {
+	return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b)) < 0
+}
+
 // addPlacement notes a placement of the Pod or its workload. A placement names
-// the workload only by its Pod selector. A Pod newer than the placement is not
+// the workload by its Pod selector, one from NewPlacement by a label too. A Pod newer than the placement is not
 // the one it evicts, it only has the same name.
 func addPlacement(c *eligibility.Candidate, placement *placementv1.HamiPodPlacement) {
 	if placement.Namespace != c.Pod.Namespace {
 		return
 	}
 	selector, err := metav1.LabelSelectorAsSelector(&placement.Spec.PodSelector)
+	owner := metav1.GetControllerOf(c.Pod)
+	sibling := owner != nil && placement.Labels[ownerLabel] == string(owner.UID)
 	evicts := placement.Spec.EvictPod == c.Pod.Name && !c.Pod.CreationTimestamp.After(placement.CreationTimestamp.Time)
-	if !evicts && (err != nil || !selector.Matches(labels.Set(c.Pod.Labels))) {
+	if !evicts && !sibling && (err != nil || !selector.Matches(labels.Set(c.Pod.Labels))) {
 		return
 	}
 	switch placement.Status.Phase {

@@ -94,6 +94,9 @@ type Candidate struct {
 	LastMove time.Time
 	// InPlacement is true when an unfinished placement names the Pod or its workload.
 	InPlacement bool
+	// WaitsForSibling is true when the controller may not replace the Pod before
+	// another Pod is Ready.
+	WaitsForSibling bool
 }
 
 // Check returns None when the candidate may be moved to make room for blocked.
@@ -115,7 +118,7 @@ func Check(cfg Config, c Candidate, blocked *corev1.Pod, now time.Time) Reason {
 		return UnsupportedOwner
 	}
 	readySince, ready := readySince(pod)
-	if !ready {
+	if !ready || c.WaitsForSibling {
 		return NotReady
 	}
 	if now.Sub(readySince) < cfg.MinPodAge {

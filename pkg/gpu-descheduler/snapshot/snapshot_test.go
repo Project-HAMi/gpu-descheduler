@@ -244,7 +244,13 @@ func TestQuotas(t *testing.T) {
 	} {
 		c.quotas.Items = append(c.quotas.Items, corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns}, Spec: spec})
 	}
-	if got, want := build(t, c).Quotas, map[string]bool{"memory": true, "cores": true}; !reflect.DeepEqual(got, want) {
+	for ns, used := range map[string]string{"exceeded": "3", "used up": "2"} {
+		c.quotas.Items = append(c.quotas.Items, corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns}, Status: corev1.ResourceQuotaStatus{
+			Hard: corev1.ResourceList{"pods": resource.MustParse("9"), "requests.nvidia.com/gpu": resource.MustParse("2")},
+			Used: corev1.ResourceList{"pods": resource.MustParse("1"), "requests.nvidia.com/gpu": resource.MustParse(used)},
+		}})
+	}
+	if got, want := build(t, c).Quotas, map[string]bool{"memory": true, "cores": true, "exceeded": true}; !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
