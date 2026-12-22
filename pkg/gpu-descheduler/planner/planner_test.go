@@ -85,6 +85,13 @@ func (c cluster) block(name string, gb, cores int64, priority int32) *snapshot.P
 	return &c.Pending[len(c.Pending)-1]
 }
 
+// hold gives the pending Pod a share it kept from a failed bind.
+func (c cluster) hold(p *corev1.Pod, gpu string, gb int64) {
+	node, _, _ := strings.Cut(gpu, "/")
+	c.run(p.Name, gpu, gb, 0, 0).Pod = p
+	c.Pods[node] = c.Pods[node][:len(c.Pods[node])-1]
+}
+
 func anyPod(*snapshot.AllocatedPod, *corev1.Pod) bool { return true }
 
 func (c cluster) find(maxMoves int) []string {
@@ -252,6 +259,40 @@ func TestNoPlan(t *testing.T) {
 			t.Errorf("%s: got %v", name, got)
 		}
 	}
+	c := example()
+	c.run("leaving", "n/gpu-2", 28, 0, 0).DeletionTimestamp = ptr.To(metav1.NewTime(now))
+	c.Allocated[2].DeletionTimestamp = ptr.To(metav1.NewTime(now))
+	if got := c.find(1); len(got) != 0 {
+		t.Errorf("terminating Pods free the GPU: got %v", got)
+	}
+	c = example()
+	c.node("m", 36)
+	c.Nodes["m"].Status.Allocatable[corev1.ResourcePods] = resource.MustParse("1")
+	c.run("leaving", "m/gpu-0", 30, 0, 0).DeletionTimestamp = ptr.To(metav1.NewTime(now))
+	if got := c.find(1); len(got) != 0 {
+		t.Errorf("a terminating Pod frees the node: got %v", got)
+	}
+	c = newCluster()
+	c.node("n", 36, 36)
+	c.run("a", "n/gpu-0", 2, 0, 0)
+	c.run("b", "n/gpu-1", 8, 0, 0)
+	c.block("train", 35, 0, 0)
+	if got := c.find(1); len(got) != 1 {
+		t.Errorf("without a refused Pod: got %v", got)
+	}
+	c.hold(c.block("refused", 99, 0, 0).Pod, "n/gpu-0", 30)
+	if got := c.find(1); len(got) != 0 {
+		t.Errorf("a refused Pod holds the GPU: got %v", got)
+	}
+	c = newCluster()
+	c.node("n", 36, 36)
+	c.run("a", "n/gpu-0", 8, 0, 0)
+	c.run("b", "n/gpu-1", 12, 0, 0)
+	c.block("train", 26, 0, 0)
+	c.hold(c.block("refused", 99, 0, 0).Pod, "n/gpu-0", 12)
+	if got := c.find(1); len(got) != 0 {
+		t.Errorf("it may fit already if HAMi dropped the refused Pod: got %v", got)
+	}
 	if got := Find(Config{GPUPolicy: "mutex"}, example().Snapshot, anyPod, now); len(got) != 0 {
 		t.Errorf("mutex by default: got %v", got)
 	}
@@ -313,6 +354,17 @@ func TestPlans(t *testing.T) {
 		}, 1, []string{"train: free n/gpu-0, a n/gpu-0>n/gpu-2"}},
 		"one move is not enough": {twoMoves, 1, nil},
 		"two moves":              {twoMoves, 2, []string{"train: free n/gpu-2, a n/gpu-2>n/gpu-0, b n/gpu-2>n/gpu-1"}},
+		"room on nodes the Pod cannot use": {func() cluster {
+			c := example()
+			c.node("cordoned", 36).Spec.Unschedulable = true
+			c.node("full", 36).Status.Allocatable[corev1.ResourcePods] = resource.MustParse("0")
+			return c
+		}, 1, []string{examplePlan}},
+		"own share of a failed bind": {func() cluster {
+			c := example()
+			c.hold(c.Pending[0].Pod, "n/gpu-2", 30)
+			return c
+		}, 1, []string{examplePlan}},
 		"best fit of each move": {func() cluster {
 			c := newCluster()
 			c.node("n", 36, 36, 36)

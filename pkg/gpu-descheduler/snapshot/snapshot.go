@@ -34,16 +34,17 @@ type GPU struct {
 	UsedCores int64
 }
 
-// AllocatedPod is a Pod that holds GPU shares, also before it is bound and
-// while it terminates.
+// AllocatedPod is a Pod that holds GPU shares, also before it is bound, while it
+// terminates and after its bind failed.
 type AllocatedPod struct {
 	*corev1.Pod
 	Node     string
-	Devices  device.ContainerDevices         // per container and GPU
+	Devices  device.ContainerDevices         // one per GPU
 	Requests []device.ContainerDeviceRequest // one per container, init containers first
 }
 
-// PendingPod is a Pod that requests GPUs and has no allocation.
+// PendingPod is a Pod that requests GPUs and has no node. It is in Allocated too
+// if it still holds the allocation of a failed bind.
 type PendingPod struct {
 	*corev1.Pod
 	Requests []device.ContainerDeviceRequest // one per container, init containers first
@@ -148,17 +149,17 @@ func (s *Snapshot) addPod(pod *corev1.Pod) {
 		s.Nominated[pod.Status.NominatedNodeName] = true
 	}
 	node, assigned := pod.Annotations[util.AssignedNodeAnnotations]
-	assigned = assigned && !refused(pod)
+	pending := pod.Spec.NodeName == "" && (!assigned || refused(pod))
 	if pod.Spec.NodeName != "" {
 		s.Pods[pod.Spec.NodeName] = append(s.Pods[pod.Spec.NodeName], pod)
-	} else if assigned {
+	} else if !pending {
 		s.Pods[node] = append(s.Pods[node], pod)
 	}
 	requests := s.gpuRequests(pod)
+	if pending && requests != nil && pod.DeletionTimestamp == nil {
+		s.Pending = append(s.Pending, PendingPod{Pod: pod, Requests: requests})
+	}
 	if !assigned {
-		if requests != nil && pod.Spec.NodeName == "" && pod.DeletionTimestamp == nil {
-			s.Pending = append(s.Pending, PendingPod{Pod: pod, Requests: requests})
-		}
 		return
 	}
 	raw, err := device.DecodePodDevices(map[string]string{nvidiaDevice: allocatedAnnotation}, pod.Annotations)
@@ -200,12 +201,9 @@ func (s *Snapshot) addPod(pod *corev1.Pod) {
 
 // refused reports whether the last scheduling cycle found no node for the Pod.
 // An allocation from an earlier cycle whose bind failed then stays in the
-// annotations, but HAMi no longer counts it. A retry that passed Filter and is
-// not bound yet looks the same.
+// annotations. HAMi drops it in Filter and counts it again on the next update of
+// the Pod. A retry that passed Filter and is not bound yet looks the same.
 func refused(pod *corev1.Pod) bool {
-	if pod.Spec.NodeName != "" {
-		return false
-	}
 	for _, c := range pod.Status.Conditions {
 		if c.Type == corev1.PodScheduled {
 			return c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable
