@@ -47,7 +47,7 @@ helm install gpu-descheduler ./chart --namespace kube-system --create-namespace 
   --set image.registry=<registry> --set image.tag=dev
 ```
 
-Upgrade with `--reset-then-reuse-values` (Helm 3.14 or later). With `--reuse-values` Helm keeps the image tag of 0.0.3 and leaves out new defaults.
+Upgrade with `--reset-then-reuse-values` (Helm 3.14 or later). If you set `image.tag` before, add `--set image.tag=` to get the image of the new chart. With `--reuse-values` Helm keeps the image tag of 0.0.3 and leaves out new defaults.
 
 Everything goes into the namespace you pass with `--namespace`. The chart runs one replica and refuses more, because the webhook matches placements from the leader's memory.
 

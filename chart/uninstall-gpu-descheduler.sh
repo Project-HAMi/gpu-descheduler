@@ -5,7 +5,8 @@
 #
 # Usage: NAMESPACE=<namespace> RELEASE=<release> ./uninstall-gpu-descheduler.sh
 # Defaults: NAMESPACE=kube-system, RELEASE=gpu-descheduler
-# Also set FULLNAME when the release uses fullnameOverride.
+# Also set FULLNAME when the release uses fullnameOverride, and CERT_SECRET when
+# it uses certManager.secretName.
 # ============================================
 
 set -e
@@ -13,6 +14,7 @@ set -e
 NAMESPACE="${NAMESPACE:-kube-system}"
 RELEASE="${RELEASE:-gpu-descheduler}"
 FULLNAME="${FULLNAME:-gpu-descheduler-webhook}"
+CERT_SECRET="${CERT_SECRET:-gpu-descheduler-webhook-tls}"
 
 echo "=============================================="
 echo "GPU Descheduler Webhook Uninstall Tool"
@@ -33,7 +35,7 @@ fi
 echo ""
 echo "Step 2: Deleting TLS Secrets..."
 kubectl delete secret -n "$NAMESPACE" --ignore-not-found \
-    "$FULLNAME-cert" gpu-descheduler-webhook-tls
+    "$FULLNAME-cert" gpu-descheduler-webhook-tls "$CERT_SECRET"
 
 # Step 3: Delete CRD
 echo ""
@@ -81,9 +83,9 @@ fi
 # Step 5: Clean up residual Pods
 echo ""
 echo "Step 5: Cleaning up residual Pods..."
-POD_COUNT=$(kubectl get pod -n "$NAMESPACE" -l "app=$FULLNAME" --no-headers 2>/dev/null | wc -l)
+POD_COUNT=$(kubectl get pod -n "$NAMESPACE" -l "app=$FULLNAME,release=$RELEASE" --no-headers 2>/dev/null | wc -l)
 if [ "$POD_COUNT" -gt 0 ]; then
-    kubectl delete pod -n "$NAMESPACE" -l "app=$FULLNAME" --force --grace-period=0 2>/dev/null || true
+    kubectl delete pod -n "$NAMESPACE" -l "app=$FULLNAME,release=$RELEASE" --force --grace-period=0 2>/dev/null || true
     sleep 2
     echo "   Residual Pods cleaned up"
 else
@@ -95,8 +97,8 @@ echo ""
 echo "Step 6: Verifying cleanup..."
 sleep 3
 
-REMAINING_PODS=$(kubectl get all -n "$NAMESPACE" -l "app=$FULLNAME" 2>/dev/null | grep -v "^$" | tail -n +2 | wc -l)
-REMAINING_SECRETS=$(kubectl get secret -n "$NAMESPACE" | grep "^$FULLNAME-cert \|^gpu-descheduler-webhook-tls " | wc -l)
+REMAINING_PODS=$(kubectl get all -n "$NAMESPACE" -l "app=$FULLNAME,release=$RELEASE" 2>/dev/null | grep -v "^$" | tail -n +2 | wc -l)
+REMAINING_SECRETS=$(kubectl get secret -n "$NAMESPACE" | grep "^$FULLNAME-cert \|^gpu-descheduler-webhook-tls \|^$CERT_SECRET " | wc -l)
 REMAINING_CRDS=$(kubectl get crd | grep hamipodplacements | wc -l)
 
 if [ "$REMAINING_PODS" -eq 0 ] && [ "$REMAINING_SECRETS" -eq 0 ] && [ "$REMAINING_CRDS" -eq 0 ]; then

@@ -47,7 +47,7 @@ helm install gpu-descheduler ./chart --namespace kube-system --create-namespace 
   --set image.registry=<registry> --set image.tag=dev
 ```
 
-升级时使用 `--reset-then-reuse-values`（Helm 3.14 及以上）。用 `--reuse-values` 时 Helm 会保留 0.0.3 的镜像标签，并缺少新的默认值。
+升级时使用 `--reset-then-reuse-values`（Helm 3.14 及以上）。如果之前设置过 `image.tag`，加上 `--set image.tag=` 以使用新 chart 的镜像。用 `--reuse-values` 时 Helm 会保留 0.0.3 的镜像标签，并缺少新的默认值。
 
 所有资源都装在 `--namespace` 指定的命名空间里。chart 只运行一个副本，设置更多会报错，因为 webhook 从 leader 的内存里匹配 placement。
 
