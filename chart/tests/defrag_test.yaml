@@ -15,7 +15,8 @@ tests:
           content:
             apiGroups: ["policy"]
         template: rbac/clusterrole.yaml
-      - notMatchRegexRaw:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[*]
           pattern: defrag-config
         template: deployment.yaml
   - it: is off without defrag values
@@ -84,4 +85,17 @@ tests:
       - equal:
           path: rules[0].resourceNames
           value: ["foo-hami-scheduler-device"]
+        documentIndex: 0
+  - it: follows separate and single-dash flags, the last one wins
+    set:
+      defrag.mode: DryRun
+      args: ["--scheduler-namespace=old", "-scheduler-namespace", "gpu", "-scheduler-service=foo"]
+    template: rbac/hami-config.yaml
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: gpu
+      - equal:
+          path: rules[0].resourceNames
+          value: ["foo-device"]
         documentIndex: 0

@@ -140,7 +140,7 @@ kubectl get hamipodplacements -A
 GPU 显存总量够用时，Pod 仍可能一直 Pending，因为没有一张 GPU 单独放得下它。设置 `defrag.mode=DryRun` 后，descheduler 每分钟查找这样的 Pod，并报告它会把哪些 Pod 重启到同一节点的其他 GPU 上。它不会移动任何 Pod。
 
 ```bash
-helm upgrade <release> <chart> --reuse-values --set defrag.mode=DryRun
+helm upgrade <release> <chart> --reset-then-reuse-values --set defrag.mode=DryRun   # Helm 3.14 or later
 kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/defrag/plans
 ```

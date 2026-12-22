@@ -52,15 +52,29 @@ release: {{ .Release.Name }}
 {{- if not (has $mode (list "Disabled" "DryRun")) -}}
 {{- fail (printf "defrag.mode %s is not supported, use Disabled or DryRun" $mode) -}}
 {{- end -}}
-{{- if eq $mode "DryRun" }}true{{ end -}}
+{{- if eq $mode "DryRun" -}}
+{{- if not .Values.defrag.interval -}}
+{{- fail "the defrag defaults are missing, upgrade with --reset-then-reuse-values instead of --reuse-values" -}}
+{{- end -}}
+true
+{{- end -}}
 {{- end -}}
 
-{{/* Value of a flag in .Values.args: list $ "--flag" "default" */}}
+{{/* Value of a flag in .Values.args, in every form the binary accepts: list $ "flag" "default" */}}
 {{- define "gpu-descheduler-webhook.arg" -}}
-{{- $prefix := printf "%s=" (index . 1) -}}
+{{- $name := index . 1 -}}
 {{- $value := index . 2 -}}
+{{- $next := false -}}
 {{- range (index . 0).Values.args -}}
-{{- if hasPrefix $prefix . -}}{{- $value = trimPrefix $prefix . -}}{{- end -}}
+{{- $arg := toString . -}}
+{{- if $next -}}
+{{- $value = $arg -}}
+{{- $next = false -}}
+{{- else if regexMatch (printf "^--?%s$" $name) $arg -}}
+{{- $next = true -}}
+{{- else if regexMatch (printf "^--?%s=" $name) $arg -}}
+{{- $value = regexReplaceAll "^[^=]*=" $arg "" -}}
+{{- end -}}
 {{- end -}}
 {{- $value -}}
 {{- end -}}
