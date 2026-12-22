@@ -130,7 +130,7 @@ kubectl get hamipodplacements -A
 
 ### 驱逐
 
-驱逐 `evictPod` 之前，控制器会检查目标 GPU。GPU 必须存在，并且放得下这个 Pod。否则 placement 失败，Pod 继续运行。对于 hami-core 模式的 NVIDIA GPU，检查遵循 HAMi 自己的规则；其他 GPU 只比较空闲显存和算力。
+驱逐 `evictPod` 之前，控制器会检查目标 GPU。GPU 必须存在，并且放得下这个 Pod。如果节点上有两个厂商的 GPU，双方都使用的序号会被拒绝。否则 placement 失败，Pod 继续运行。对于 hami-core 模式的 NVIDIA GPU，检查遵循 HAMi 自己的规则；其他 GPU 只比较空闲显存和算力。
 
 Pod 保留自己的终止宽限期。比 placement 更新的 Pod 不会被驱逐：它被视为替代 Pod，例如名称不变的 StatefulSet Pod。
 
@@ -172,7 +172,7 @@ kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/defrag/plans
 ```
 
-只有带 `hami.io/defrag-opt-in: "true"` 标签的 Pod 才会被考虑重启。如果替代 Pod 可能无法启动，Pod 会留在原处：命名空间有 GPU 配额或配额已超出，节点的 CPU 或内存少于其 Pod 请求的量，或者 StatefulSet 中序号更小的 Pod 未就绪。其他限制见 [chart/values.yaml](chart/values.yaml) 中的 `defrag`。
+只有带 `hami.io/defrag-opt-in: "true"` 标签的 Pod 才会被考虑重启。如果替代 Pod 可能无法启动，Pod 会留在原处：命名空间有 GPU 配额或配额已超出，节点的 CPU 或内存少于其 Pod 请求的量，StatefulSet 中序号更小的 Pod 未就绪或更新尚未完成，或者 Job 没有设置 `completions`、设置了 `backoffLimitPerIndex` 或已没有重试次数。其他限制见 [chart/values.yaml](chart/values.yaml) 中的 `defrag`。
 
 有计划的 Pod 会收到 `DefragPlanned` 事件。`unplanned` 列出没有计划的 Pod。规划器无法判断的 Pod 两处都不会列出，例如使用 PersistentVolumeClaim、host port 或必需 Pod 亲和性的 Pod，以及命名空间设有 GPU 配额的 Pod。
 

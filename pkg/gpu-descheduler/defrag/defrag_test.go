@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -414,14 +416,33 @@ func TestStatefulSetWaitsForLowerOrdinals(t *testing.T) {
 		objects := onlyTask3()
 		moved, other := objects[5].(*corev1.Pod), running(sibling, 0, 1)
 		moved.Name = "db-10"
+		moved.Labels["statefulset.kubernetes.io/pod-name"] = moved.Name
 		other.Status.Conditions = nil
 		for _, p := range []*corev1.Pod{moved, other} {
 			p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "db", UID: "db", Controller: ptr.To(true)}}
 		}
-		r, _ := newRunner(t, dryRun, hami(), append(objects, other)...)
+		sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "team-b", UID: "db"}}
+		r, _ := newRunner(t, dryRun, append(hami(), sts), append(objects, other)...)
 		r.run(context.Background())
 		if report, _ := get(t, r); len(report.Plans) != want {
 			t.Errorf("%s is not ready: got %+v, want %d plans", sibling, report, want)
+		}
+	}
+}
+
+// TestNewPlacement has all the cases.
+func TestPodThatIsNotReplacedStays(t *testing.T) {
+	for backoffLimit, want := range map[int32]int{0: 0, 1: 1} {
+		objects := onlyTask3()
+		moved := objects[5].(*corev1.Pod)
+		moved.OwnerReferences = []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: "train", UID: "train", Controller: ptr.To(true)}}
+		moved.Labels["batch.kubernetes.io/controller-uid"] = "train"
+		job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "train", Namespace: "team-b", UID: "train"},
+			Spec: batchv1.JobSpec{Completions: ptr.To[int32](1), BackoffLimit: &backoffLimit}}
+		r, _ := newRunner(t, dryRun, append(hami(), job), objects...)
+		r.run(context.Background())
+		if report, _ := get(t, r); len(report.Plans) != want {
+			t.Errorf("backoffLimit %d: got %+v, want %d plans", backoffLimit, report, want)
 		}
 	}
 }

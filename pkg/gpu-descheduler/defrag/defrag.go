@@ -258,6 +258,7 @@ func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, now time.Ti
 	}
 
 	candidates := map[types.UID]eligibility.Candidate{}
+	replaced := map[types.UID]bool{}
 	return func(p *snapshot.AllocatedPod, blocked *corev1.Pod) bool {
 		c, ok := candidates[p.UID]
 		if !ok {
@@ -275,8 +276,27 @@ func (r *Runner) eligible(ctx context.Context, s *snapshot.Snapshot, now time.Ti
 			}
 			candidates[p.UID] = c
 		}
-		return eligibility.Check(r.Config.eligibility, c, blocked, now) == eligibility.None
+		if eligibility.Check(r.Config.eligibility, c, blocked, now) != eligibility.None {
+			return false
+		}
+		if _, ok := replaced[p.UID]; !ok {
+			replaced[p.UID] = r.isReplaced(ctx, p.Pod)
+		}
+		return replaced[p.UID]
 	}, nil
+}
+
+// isReplaced reports whether the Pod's controller starts the same Pod again. A
+// ReplicaSet always does.
+func (r *Runner) isReplaced(ctx context.Context, pod *corev1.Pod) bool {
+	if metav1.GetControllerOf(pod).Kind == "ReplicaSet" {
+		return true
+	}
+	_, err := replacementSelector(ctx, r.KubeClient, pod)
+	if err != nil {
+		klog.V(2).InfoS("Auto-defrag leaves the Pod where it is", "pod", klog.KObj(pod), "reason", err.Error())
+	}
+	return err == nil
 }
 
 // lowerOrdinal compares two Pod names of one StatefulSet.

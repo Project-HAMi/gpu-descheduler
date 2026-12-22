@@ -272,7 +272,7 @@ func (m *PodMutator) resolveGPUDeviceUUIDsWithKey(ctx context.Context, nodeName 
 
 		deviceInfo, found := m.ClusterState.GetDeviceInfoByIndexOnNode(nodeName, deviceIndex)
 		if !found {
-			errMsg := fmt.Sprintf("gpuDevices[%d]: device index %d not found on node '%s' (node may not exist or device index out of range)", i, deviceIndex, nodeName)
+			errMsg := fmt.Sprintf("gpuDevices[%d]: device index %d not found on node '%s' (node may not exist, device index out of range or not unique)", i, deviceIndex, nodeName)
 			validationErrors = append(validationErrors, errMsg)
 			klog.Errorf("Device index %d not found on node %s", deviceIndex, nodeName)
 			continue

@@ -130,7 +130,7 @@ More examples are in [deploy/yaml/pod-placement-demo.yaml](deploy/yaml/pod-place
 
 ### Eviction
 
-Before it evicts `evictPod`, the controller checks the target GPUs. They must exist and have room for the Pod. If not, the placement fails and the Pod keeps running. For NVIDIA GPUs in hami-core mode the check follows HAMi's own rules, for others it compares free memory and cores.
+Before it evicts `evictPod`, the controller checks the target GPUs. They must exist and have room for the Pod. On a node with GPUs of two vendors, an index that both use is refused. If not, the placement fails and the Pod keeps running. For NVIDIA GPUs in hami-core mode the check follows HAMi's own rules, for others it compares free memory and cores.
 
 The Pod keeps its own termination grace period. A Pod that is newer than the placement is never evicted: it is taken for the replacement, for example of a StatefulSet Pod that keeps its name.
 
@@ -172,7 +172,7 @@ kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/defrag/plans
 ```
 
-Only Pods with the label `hami.io/defrag-opt-in: "true"` are considered for a restart. A Pod stays where it is when its replacement might not come up: in a namespace with a GPU quota or an exceeded quota, on a node that has less CPU or memory than its Pods request, or in a StatefulSet with a lower ordinal that is not ready. The other limits are under `defrag` in [chart/values.yaml](chart/values.yaml).
+Only Pods with the label `hami.io/defrag-opt-in: "true"` are considered for a restart. A Pod stays where it is when its replacement might not come up: in a namespace with a GPU quota or an exceeded quota, on a node that has less CPU or memory than its Pods request, in a StatefulSet with a lower ordinal that is not ready or an update that is not rolled out, or in a Job without `completions`, with `backoffLimitPerIndex` or without retries left. The other limits are under `defrag` in [chart/values.yaml](chart/values.yaml).
 
 A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the blocked Pods without one. Blocked Pods the planner cannot judge are in neither list, for example with a PersistentVolumeClaim, host ports, required Pod affinity or a GPU quota in their namespace.
 
