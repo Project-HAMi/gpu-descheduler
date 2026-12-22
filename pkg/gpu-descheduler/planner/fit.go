@@ -51,12 +51,17 @@ func needs(request device.ContainerDeviceRequest, gpu *snapshot.GPU) usage {
 	return usage{1, mem, request.Coresreq}
 }
 
+// usable reports whether HAMi puts new Pods on the GPU and it is modelled here.
+func usable(gpu *snapshot.GPU) bool {
+	return gpu.Mode == hamiCoreMode && gpu.Health && !gpu.Cordoned
+}
+
 // fits mirrors Fit in HAMi's pkg/device/nvidia for a single GPU. MIG and MPS
 // are not modelled, and the pins are left to selects.
 func fits(policy string, pod *corev1.Pod, request device.ContainerDeviceRequest, gpu *snapshot.GPU) bool {
 	need := needs(request, gpu)
 	switch {
-	case gpu.Mode != hamiCoreMode, !gpu.Health, gpu.Cordoned,
+	case !usable(gpu),
 		gpu.UsedSlots >= gpu.Count,
 		gpu.Devmem-gpu.UsedMem < need.mem,
 		gpu.Devcore-gpu.UsedCores < need.cores,

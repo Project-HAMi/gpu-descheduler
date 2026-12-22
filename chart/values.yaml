@@ -40,6 +40,25 @@ args:
   - --v=3  # Log level: 0=Info, 3=Debug, 4=Verbose, 5=Trace
 
 # ============================================================
+# Auto-defrag
+# ============================================================
+# Finds Pods that no GPU has room for although enough memory is free in total,
+# and the restarts that would make room.
+defrag:
+  mode: Disabled             # Disabled | DryRun (report plans, move nothing)
+  interval: 1m
+  minPending: 2m             # plan only for Pods blocked this long
+  maxMovesPerPlan: 1         # 1 to 3, a higher number searches longer
+  namespaceSelector: {}      # {} is every namespace
+  # Pods opt in to a restart. Helm adds your labels to this one, set it to null
+  # to replace it.
+  podSelector:
+    matchLabels:
+      hami.io/defrag-opt-in: "true"
+  minPodAge: 10m             # leave Pods alone that are Ready for less
+  cooldown: 30m              # per workload, after a move
+
+# ============================================================
 # Resource Limits
 # ============================================================
 resources:

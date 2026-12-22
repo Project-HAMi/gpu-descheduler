@@ -45,3 +45,22 @@ release: {{ .Release.Name }}
 {{- define "gpu-descheduler-webhook.manageCerts" -}}
 {{- if not (and .Values.certManager .Values.certManager.enabled) }}true{{ end -}}
 {{- end -}}
+
+{{/* Set when auto-defrag runs. A release upgraded with --reuse-values has no defrag values. */}}
+{{- define "gpu-descheduler-webhook.defrag" -}}
+{{- $mode := (.Values.defrag | default dict).mode | default "Disabled" -}}
+{{- if not (has $mode (list "Disabled" "DryRun")) -}}
+{{- fail (printf "defrag.mode %s is not supported, use Disabled or DryRun" $mode) -}}
+{{- end -}}
+{{- if eq $mode "DryRun" }}true{{ end -}}
+{{- end -}}
+
+{{/* Value of a flag in .Values.args: list $ "--flag" "default" */}}
+{{- define "gpu-descheduler-webhook.arg" -}}
+{{- $prefix := printf "%s=" (index . 1) -}}
+{{- $value := index . 2 -}}
+{{- range (index . 0).Values.args -}}
+{{- if hasPrefix $prefix . -}}{{- $value = trimPrefix $prefix . -}}{{- end -}}
+{{- end -}}
+{{- $value -}}
+{{- end -}}

@@ -1,0 +1,30 @@
+{{- if include "gpu-descheduler-webhook.defrag" . }}
+{{- $name := printf "%s-hami-config" (include "gpu-descheduler-webhook.fullname" .) }}
+{{- $namespace := include "gpu-descheduler-webhook.arg" (list . "--scheduler-namespace" "kube-system") }}
+{{- $service := include "gpu-descheduler-webhook.arg" (list . "--scheduler-service" "hami-scheduler") }}
+# Auto-defrag reads HAMi's device config
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: [{{ printf "%s-device" $service | quote }}]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "gpu-descheduler-webhook.fullname" . }}
+  namespace: {{ include "gpu-descheduler-webhook.namespace" . }}
+{{- end }}

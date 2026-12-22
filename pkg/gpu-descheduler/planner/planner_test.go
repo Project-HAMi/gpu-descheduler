@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -95,9 +96,15 @@ func (c cluster) hold(p *corev1.Pod, gpu string, gb int64) {
 
 func anyPod(*snapshot.AllocatedPod, *corev1.Pod) bool { return true }
 
+func plans(cfg Config, c cluster, eligible Eligible) []Plan {
+	cfg.SchedulerName = "hami-scheduler"
+	plans, _, _ := Find(context.Background(), cfg, c.Snapshot, eligible, now)
+	return plans
+}
+
 func (c cluster) find(maxMoves int) []string {
 	var got []string
-	for _, p := range Find(Config{MinPending: time.Minute, MaxMoves: maxMoves}, c.Snapshot, anyPod, now) {
+	for _, p := range plans(Config{MinPending: time.Minute, MaxMoves: maxMoves}, c, anyPod) {
 		got = append(got, p.Blocked.Name+": "+show(p))
 	}
 	return got
@@ -128,9 +135,17 @@ const examplePlan = "train: free n/gpu-2, task3 n/gpu-2>n/gpu-0"
 
 func TestExample(t *testing.T) {
 	c := example()
-	plans := Find(Config{MinPending: time.Hour}, c.Snapshot, anyPod, now)
+	c.node("n", 36, 36, 36, 99).GPUs["n/gpu-3"].Cordoned = true
+	for _, p := range c.Allocated {
+		c.Nodes["n"].GPUs[p.Devices[0].UUID].UsedMem = p.Devices[0].Usedmem
+		c.Nodes["n"].GPUs[p.Devices[0].UUID].UsedSlots = 1
+	}
+	plans := plans(Config{MinPending: time.Hour}, c, anyPod)
 	if len(plans) != 1 || "train: "+show(plans[0]) != examplePlan || plans[0].Node != "n" || plans[0].Moves[0].Mem != 8192 {
 		t.Fatalf("got %+v", plans)
+	}
+	if plans[0].FreeBefore != 28<<10 || plans[0].FreeAfter != 36<<10 {
+		t.Errorf("largest free block: got %d and %d MiB", plans[0].FreeBefore, plans[0].FreeAfter)
 	}
 	// The 24 GB Pods fit on gpu-2 too, but move more memory.
 	var alternatives []string
@@ -305,12 +320,46 @@ func TestNoPlan(t *testing.T) {
 	if got := c.find(1); len(got) != 0 {
 		t.Errorf("it may fit already if HAMi dropped the refused Pod: got %v", got)
 	}
-	if got := Find(Config{GPUPolicy: "mutex"}, example().Snapshot, anyPod, now); len(got) != 0 {
+	if got := plans(Config{GPUPolicy: "mutex"}, example(), anyPod); len(got) != 0 {
 		t.Errorf("mutex by default: got %v", got)
 	}
-	if got := Find(Config{}, example().Snapshot, func(*snapshot.AllocatedPod, *corev1.Pod) bool { return false }, now); len(got) != 0 {
+	if got := plans(Config{}, example(), func(*snapshot.AllocatedPod, *corev1.Pod) bool { return false }); len(got) != 0 {
 		t.Errorf("no eligible Pod: got %v", got)
 	}
+}
+
+func TestUnplanned(t *testing.T) {
+	c := example()
+	c.block("huge", 99, 0, 0)
+	c.block("fits", 4, 0, 0)
+	c.block("two GPUs", 4, 0, 0).Requests[0].Nums = 2
+	cfg := Config{SchedulerName: "hami-scheduler"}
+	plans, unplanned, err := Find(context.Background(), cfg, c.Snapshot, anyPod, now)
+	if len(plans) != 1 || len(unplanned) != 2 || unplanned[0].Name != "huge" || unplanned[1].Name != "two GPUs" || err != nil {
+		t.Errorf("got %d plans, unplanned %v, %v", len(plans), unplanned, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	eligible := func(*snapshot.AllocatedPod, *corev1.Pod) bool { cancel(); return true }
+	if plans, unplanned, err := Find(ctx, cfg, c.Snapshot, eligible, now); len(plans)+len(unplanned) != 0 || err == nil {
+		t.Errorf("canceled: got %v, %v, %v", plans, unplanned, err)
+	}
+	if _, _, err := Find(&secondCall{Context: context.Background()}, cfg, example().Snapshot, anyPod, now); err == nil {
+		t.Error("the search does not look at ctx")
+	}
+}
+
+// secondCall ends at the second look at it.
+type secondCall struct {
+	context.Context
+	calls int
+}
+
+func (c *secondCall) Err() error {
+	if c.calls++; c.calls > 1 {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func TestPlans(t *testing.T) {
@@ -617,7 +666,7 @@ func TestNoCheaperPlanExists(t *testing.T) {
 		slices.SortFunc(want, func(x, y []int64) int { return slices.Compare(x[:3], y[:3]) })
 
 		var got [][]int64
-		for _, plan := range Find(Config{MaxMoves: depth}, c.Snapshot, anyPod, now) {
+		for _, plan := range plans(Config{MaxMoves: depth}, c, anyPod) {
 			for _, p := range append([]Plan{plan}, plan.Alternatives...) {
 				got = append(got, replay(t, c, b.need, p))
 			}

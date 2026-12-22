@@ -135,6 +135,25 @@ The freed capacity is not reserved. Another Pod can take it before the replaceme
 | `Completed` | The matching Pod is running |
 | `Failed` | Something went wrong. See `message`. |
 
+## Auto-defrag (dry run)
+
+A Pod can stay Pending although enough GPU memory is free, because no single GPU has room for it. With `defrag.mode=DryRun` the descheduler looks for such Pods every minute and reports which Pods it would restart on another GPU of the same node. It moves nothing.
+
+```bash
+helm upgrade <release> <chart> --reuse-values --set defrag.mode=DryRun
+kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
+curl -s localhost:8083/api/v1/defrag/plans
+```
+
+Only Pods with the label `hami.io/defrag-opt-in: "true"` are considered for a restart. The other limits are under `defrag` in [chart/values.yaml](chart/values.yaml).
+
+A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the blocked Pods without one. Blocked Pods the planner cannot judge are in neither list, for example with a PersistentVolumeClaim, host ports, required Pod affinity or a GPU quota in their namespace.
+
+| Metric | Meaning |
+|--------|---------|
+| `hami_descheduler_defrag_blocked_pods` | Blocked Pods in the last run |
+| `hami_descheduler_defrag_plans_total{result}` | `planned`: new or changed plans, `unplanned`: Pods that newly have none, `error`: failed runs |
+
 ## Debugging
 
 The descheduler serves its state on port 8083:
