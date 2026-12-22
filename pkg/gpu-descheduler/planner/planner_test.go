@@ -235,14 +235,25 @@ func TestNoPlan(t *testing.T) {
 				g.UsedCores = 60
 			}
 		},
-		"exclusive moved Pods": movable(func(p *snapshot.AllocatedPod) { p.Requests[0].Coresreq = 100 }),
-		"cores used up":        gpus(func(g *snapshot.GPU) { g.UsedCores = 100 }),
+		"moved Pods with affinity": movable(func(p *snapshot.AllocatedPod) {
+			p.Spec.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{}}}}
+		}),
+		"moved Pods with topology spread": movable(func(p *snapshot.AllocatedPod) {
+			p.Spec.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{{WhenUnsatisfiable: corev1.DoNotSchedule}}
+		}),
+		"moved Pods with a resource claim": movable(func(p *snapshot.AllocatedPod) { p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "a"}} }),
+		"moved Pods in a scheduling group": movable(func(p *snapshot.AllocatedPod) { p.Spec.SchedulingGroup = &corev1.PodSchedulingGroup{} }),
+		"exclusive moved Pods":             movable(func(p *snapshot.AllocatedPod) { p.Requests[0].Coresreq = 100 }),
+		"cores used up":                    gpus(func(g *snapshot.GPU) { g.UsedCores = 100 }),
 	} {
 		c := example()
 		change(c)
 		if got := c.find(3); len(got) != 0 {
 			t.Errorf("%s: got %v", name, got)
 		}
+	}
+	if got := Find(Config{GPUPolicy: "mutex"}, example().Snapshot, anyPod, now); len(got) != 0 {
+		t.Errorf("mutex by default: got %v", got)
 	}
 	if got := Find(Config{}, example().Snapshot, func(*snapshot.AllocatedPod, *corev1.Pod) bool { return false }, now); len(got) != 0 {
 		t.Errorf("no eligible Pod: got %v", got)
@@ -300,8 +311,18 @@ func TestPlans(t *testing.T) {
 			c.block("train", 40, 0, 0)
 			return c
 		}, 1, []string{"train: free n/gpu-0, a n/gpu-0>n/gpu-2"}},
-		"one move is not enough":      {twoMoves, 1, nil},
-		"two moves":                   {twoMoves, 2, []string{"train: free n/gpu-2, a n/gpu-2>n/gpu-0, b n/gpu-2>n/gpu-1"}},
+		"one move is not enough": {twoMoves, 1, nil},
+		"two moves":              {twoMoves, 2, []string{"train: free n/gpu-2, a n/gpu-2>n/gpu-0, b n/gpu-2>n/gpu-1"}},
+		"best fit of each move": {func() cluster {
+			c := newCluster()
+			c.node("n", 36, 36, 36)
+			c.run("x", "n/gpu-0", 24, 0, 9)
+			c.run("y", "n/gpu-1", 26, 0, 9)
+			c.run("a", "n/gpu-2", 8, 0, 0)
+			c.run("b", "n/gpu-2", 7, 0, 0)
+			c.block("train", 30, 0, 0)
+			return c
+		}, 2, []string{"train: free n/gpu-2, a n/gpu-2>n/gpu-1, b n/gpu-2>n/gpu-0"}},
 		"the target needs room first": {chain, 2, []string{"train: free n/gpu-0, b n/gpu-1>n/gpu-2, a n/gpu-0>n/gpu-1"}},
 		"one Pod per workload": {func() cluster {
 			c := twoMoves()

@@ -31,6 +31,8 @@ type Config struct {
 	MinPending time.Duration
 	// MaxMoves is the most Pods one plan moves, 1 to 3.
 	MaxMoves int
+	// GPUPolicy is the HAMi scheduler's --gpu-scheduler-policy.
+	GPUPolicy string
 }
 
 // Eligible reports whether pod may move to make room for blocked.
@@ -150,7 +152,7 @@ func simulate(s *snapshot.Snapshot) []*node {
 func (n *node) add(s *snapshot.Snapshot, p *snapshot.AllocatedPod) {
 	request, single := singleGPU(p.Requests)
 	// A quota that was lowered may refuse the replacement.
-	if !single || len(p.Devices) != 1 || s.Quotas[p.Namespace] || !admits(n.Node, p.Pod) {
+	if !single || len(p.Devices) != 1 || s.Quotas[p.Namespace] || !replaceable(p.Pod) || !admits(n.Node, p.Pod) {
 		return
 	}
 	d := p.Devices[0]
@@ -199,11 +201,11 @@ func find(cfg Config, s *snapshot.Snapshot, nodes []*node, blocked snapshot.Pend
 			}
 			// It is not blocked by fragmentation if it fits now, or if an earlier
 			// plan already makes room for it.
-			if fits(blocked.Pod, request, s.Nodes[n.Name].GPUs[gpu.ID]) || fits(blocked.Pod, request, gpu) {
+			if fits(cfg.GPUPolicy, blocked.Pod, request, s.Nodes[n.Name].GPUs[gpu.ID]) || fits(cfg.GPUPolicy, blocked.Pod, request, gpu) {
 				return nil
 			}
 			if !s.Nominated[n.Name] {
-				searches = append(searches, &search{node: n, pods: pods, free: gpu, blocked: blocked.Pod, request: request, moved: maps.Clone(moved)})
+				searches = append(searches, &search{policy: cfg.GPUPolicy, node: n, pods: pods, free: gpu, blocked: blocked.Pod, request: request, moved: maps.Clone(moved)})
 			}
 		}
 	}
@@ -248,23 +250,25 @@ func workload(p *corev1.Pod) types.UID {
 type step struct {
 	pod      *pod
 	from, to *snapshot.GPU
+	left     int64 // free memory on the target after the move
 }
 
 // cost ranks plans: fewest moves, lowest priority, least memory moved, then the
-// tightest fit.
+// tightest fit of each move.
 type cost struct {
 	moves    int
 	priority int32
 	mem      int64
-	left     int64
+	left     []int64
 }
 
 func (c cost) compare(o cost) int {
-	return cmp.Or(cmp.Compare(c.moves, o.moves), cmp.Compare(c.priority, o.priority), cmp.Compare(c.mem, o.mem), cmp.Compare(c.left, o.left))
+	return cmp.Or(cmp.Compare(c.moves, o.moves), cmp.Compare(c.priority, o.priority), cmp.Compare(c.mem, o.mem), slices.Compare(c.left, o.left))
 }
 
 // search looks for the cheapest moves that let the blocked Pod fit on one GPU.
 type search struct {
+	policy  string
 	node    *node
 	pods    []*pod // may move for the blocked Pod
 	free    *snapshot.GPU
@@ -277,7 +281,7 @@ type search struct {
 	cost  cost
 }
 
-func (s *search) fitsBlocked() bool { return fits(s.blocked, s.request, s.free) }
+func (s *search) fitsBlocked() bool { return fits(s.policy, s.blocked, s.request, s.free) }
 
 // makeRoom calls next with the moves left for every way to make ready true by
 // moving at most limit Pods, the first of them off gpu. A target that is too
@@ -300,10 +304,10 @@ func (s *search) makeRoom(gpu *snapshot.GPU, limit int, ready func() bool, next 
 			if to == gpu || to == s.free {
 				continue
 			}
-			s.makeRoom(to, limit-1, func() bool { return fits(p.Pod, p.request, to) }, func(limit int) {
+			s.makeRoom(to, limit-1, func() bool { return fits(s.policy, p.Pod, p.request, to) }, func(limit int) {
 				used := p.used
-				s.steps = append(s.steps, step{pod: p, from: gpu, to: to})
 				p.place(to, needs(p.request, to))
+				s.steps = append(s.steps, step{pod: p, from: gpu, to: to, left: to.Devmem - to.UsedMem})
 				s.makeRoom(gpu, limit, ready, next)
 				p.place(gpu, used)
 				s.steps = s.steps[:len(s.steps)-1]
@@ -320,7 +324,7 @@ func (s *search) keepBest(int) {
 			c.priority = priority
 		}
 		c.mem += step.pod.Devices[0].Usedmem
-		c.left += step.to.Devmem - step.to.UsedMem
+		c.left = append(c.left, step.left)
 	}
 	if s.best == nil || c.compare(s.cost) < 0 {
 		s.best, s.cost = slices.Clone(s.steps), c

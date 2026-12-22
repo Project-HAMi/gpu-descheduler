@@ -53,7 +53,7 @@ func needs(request device.ContainerDeviceRequest, gpu *snapshot.GPU) usage {
 
 // fits mirrors Fit in HAMi's pkg/device/nvidia for a single GPU. MIG and MPS
 // are not modelled, and the pins are left to selects.
-func fits(pod *corev1.Pod, request device.ContainerDeviceRequest, gpu *snapshot.GPU) bool {
+func fits(policy string, pod *corev1.Pod, request device.ContainerDeviceRequest, gpu *snapshot.GPU) bool {
 	need := needs(request, gpu)
 	switch {
 	case gpu.Mode != hamiCoreMode, !gpu.Health, gpu.Cordoned,
@@ -68,7 +68,7 @@ func fits(pod *corev1.Pod, request device.ContainerDeviceRequest, gpu *snapshot.
 	if mode, ok := pod.Annotations[modeAnnotation]; ok && !strings.Contains(mode, gpu.Mode) {
 		return false
 	}
-	mutex := util.PolicyContains(util.GetGPUSchedulerPolicyByPod("", pod), util.GPUSchedulerPolicyMutex)
+	mutex := util.PolicyContains(util.GetGPUSchedulerPolicyByPod(policy, pod), util.GPUSchedulerPolicyMutex)
 	return !mutex || gpu.UsedSlots == 0
 }
 
@@ -116,23 +116,30 @@ func fitsRequests(c snapshot.Config, node *node, pod *corev1.Pod) bool {
 	return true
 }
 
+// replaceable reports whether a replacement of a running Pod is bound to nothing
+// that may have changed since the Pod was scheduled.
+func replaceable(pod *corev1.Pod) bool {
+	spec := &pod.Spec
+	if spec.Affinity != nil && spec.Affinity.PodAffinity != nil &&
+		len(spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution) > 0 {
+		return false
+	}
+	return len(spec.ResourceClaims) == 0 && spec.SchedulingGroup == nil &&
+		!slices.ContainsFunc(spec.TopologySpreadConstraints, func(c corev1.TopologySpreadConstraint) bool {
+			return c.WhenUnsatisfiable == corev1.DoNotSchedule
+		})
+}
+
 // modelled reports whether the planner knows every constraint that can keep the
 // Pod from a node.
 func modelled(s *snapshot.Snapshot, pod *corev1.Pod) bool {
 	spec := &pod.Spec
-	if spec.HostNetwork || len(spec.ResourceClaims) > 0 || spec.SchedulingGroup != nil {
+	if !replaceable(pod) || spec.HostNetwork {
 		return false
 	}
-	if a := spec.Affinity; a != nil {
-		if a.PodAffinity != nil && len(a.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution) > 0 ||
-			a.PodAntiAffinity != nil && len(a.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution) > 0 {
-			return false
-		}
-	}
-	for _, c := range spec.TopologySpreadConstraints {
-		if c.WhenUnsatisfiable == corev1.DoNotSchedule {
-			return false
-		}
+	if spec.Affinity != nil && spec.Affinity.PodAntiAffinity != nil &&
+		len(spec.Affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution) > 0 {
+		return false
 	}
 	for _, v := range spec.Volumes {
 		if v.PersistentVolumeClaim != nil || v.Ephemeral != nil {
