@@ -67,7 +67,8 @@ type Snapshot struct {
 	Pods map[string][]*corev1.Pod
 	// Nominated are the nodes preemption is freeing room on.
 	Nominated map[string]bool
-	// Quotas are the namespaces with a GPU quota that HAMi enforces.
+	// Quotas are the namespaces with a GPU quota that HAMi enforces, or with a
+	// quota that is exceeded and so refuses a replacement.
 	Quotas map[string]bool
 }
 
@@ -132,6 +133,11 @@ func (s *Snapshot) addNode(node *corev1.Node) {
 // addQuota mirrors HAMi, which ignores scoped quotas and counts memory and
 // cores only.
 func (s *Snapshot) addQuota(quota *corev1.ResourceQuota) {
+	for name, hard := range quota.Status.Hard {
+		if used := quota.Status.Used[name]; used.Cmp(hard) > 0 {
+			s.Quotas[quota.Namespace] = true
+		}
+	}
 	if len(quota.Spec.Scopes) > 0 || (quota.Spec.ScopeSelector != nil && len(quota.Spec.ScopeSelector.MatchExpressions) > 0) {
 		return
 	}

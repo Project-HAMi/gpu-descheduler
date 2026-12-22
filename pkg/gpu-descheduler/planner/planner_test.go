@@ -170,6 +170,32 @@ func TestUnpinnedPodIsPlannedFor(t *testing.T) {
 	}
 }
 
+// kube-scheduler puts no replacement on a node that holds more than it can take.
+func TestOvercommittedNode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cpu, pods string
+		want      int
+	}{"room": {"3", "4", 1}, "full": {"3", "3", 0}, "too little CPU": {"2", "110", 0}, "too few Pods": {"3", "2", 0}} {
+		c := example()
+		c.Nodes["n"].Status.Allocatable = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(tc.cpu), corev1.ResourcePods: resource.MustParse(tc.pods)}
+		for _, p := range c.Pods["n"] {
+			p.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
+		}
+		if got := c.find(1); len(got) != tc.want {
+			t.Errorf("%s: got %v", name, got)
+		}
+	}
+}
+
+// Every Pod has such a volume, for its service account.
+func TestProjectedVolumeIsNoObstacle(t *testing.T) {
+	c := example()
+	c.Pending[0].Spec.Volumes = []corev1.Volume{{Name: "token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{}}}}
+	if got := c.find(1); len(got) != 1 {
+		t.Errorf("got %v", got)
+	}
+}
+
 // Every change to the example takes its plan away.
 func TestNoPlan(t *testing.T) {
 	taint := func(effect corev1.TaintEffect) func(cluster) {
@@ -769,4 +795,32 @@ func replay(t *testing.T, c cluster, need brutePod, plan Plan) []int64 {
 		t.Fatalf("the blocked Pod does not fit after %s", show(plan))
 	}
 	return cost
+}
+
+type countingContext struct {
+	context.Context
+	steps int
+}
+
+func (c *countingContext) Err() error { c.steps++; return nil }
+
+// A Pod that no plan can help must not use up the time of a run.
+func TestHopelessSearchEndsEarly(t *testing.T) {
+	for name, load := range map[string]struct {
+		pods, gb, wants int64
+	}{"needs more moves": {10, 3, 30}, "no target has room": {3, 12, 12}} {
+		c := newCluster()
+		c.node("n", 36, 36, 36, 36, 36, 36, 36, 36)
+		for gpu := range 8 {
+			for i := range load.pods {
+				c.run(fmt.Sprintf("p%d-%d", gpu, i), fmt.Sprintf("n/gpu-%d", gpu), load.gb, 0, 0)
+			}
+		}
+		c.block("train", load.wants, 0, 0)
+		ctx := &countingContext{Context: context.Background()}
+		plans, unplanned, err := Find(ctx, Config{MaxMoves: 3, SchedulerName: "hami-scheduler"}, c.Snapshot, anyPod, now)
+		if len(plans) != 0 || len(unplanned) != 1 || err != nil || ctx.steps > 100_000 {
+			t.Errorf("%s: %d plans, %d unplanned, error %v, %d steps", name, len(plans), len(unplanned), err, ctx.steps)
+		}
+	}
 }

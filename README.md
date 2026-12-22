@@ -88,6 +88,8 @@ The descheduler reads GPU usage from the HAMi scheduler metrics. It finds them t
 | `--scheduler-port` | `9395` | Metrics port of the HAMi scheduler container |
 | `--sync-interval` | `1m` | How often GPU usage is read |
 
+Placements and auto-defrag need HAMi's default scheduler name `hami-scheduler`. The device config is read from the ConfigMap `<scheduler-service>-device`, as HAMi's chart names it.
+
 ## Usage
 
 The CRD is in `chart/templates/crd/hamipodplacement.yaml`. The chart installs it. To use the CRD without the chart, apply it yourself. Helm refuses to install over a CRD it did not create:
@@ -170,7 +172,7 @@ kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/defrag/plans
 ```
 
-Only Pods with the label `hami.io/defrag-opt-in: "true"` are considered for a restart. The other limits are under `defrag` in [chart/values.yaml](chart/values.yaml).
+Only Pods with the label `hami.io/defrag-opt-in: "true"` are considered for a restart. A Pod stays where it is when its replacement might not come up: in a namespace with a GPU quota or an exceeded quota, on a node that has less CPU or memory than its Pods request, or in a StatefulSet with a lower ordinal that is not ready. The other limits are under `defrag` in [chart/values.yaml](chart/values.yaml).
 
 A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the blocked Pods without one. Blocked Pods the planner cannot judge are in neither list, for example with a PersistentVolumeClaim, host ports, required Pod affinity or a GPU quota in their namespace.
 

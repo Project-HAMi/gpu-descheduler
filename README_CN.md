@@ -88,6 +88,8 @@ descheduler 从 HAMi 调度器的 metrics 读取 GPU 用量，通过 HAMi 调度
 | `--scheduler-port` | `9395` | HAMi 调度器容器的 metrics 端口 |
 | `--sync-interval` | `1m` | 读取 GPU 用量的间隔 |
 
+placement 和自动碎片整理需要 HAMi 默认的调度器名称 `hami-scheduler`。设备配置从 ConfigMap `<scheduler-service>-device` 读取，这是 HAMi chart 使用的名称。
+
 ## 使用
 
 CRD 在 `chart/templates/crd/hamipodplacement.yaml`，chart 会自动安装。如果不使用 chart，可以自己安装 CRD。Helm 不会覆盖不是由它创建的 CRD：
@@ -170,7 +172,7 @@ kubectl -n kube-system port-forward deploy/gpu-descheduler-webhook 8083 &
 curl -s localhost:8083/api/v1/defrag/plans
 ```
 
-只有带 `hami.io/defrag-opt-in: "true"` 标签的 Pod 才会被考虑重启。其他限制见 [chart/values.yaml](chart/values.yaml) 中的 `defrag`。
+只有带 `hami.io/defrag-opt-in: "true"` 标签的 Pod 才会被考虑重启。如果替代 Pod 可能无法启动，Pod 会留在原处：命名空间有 GPU 配额或配额已超出，节点的 CPU 或内存少于其 Pod 请求的量，或者 StatefulSet 中序号更小的 Pod 未就绪。其他限制见 [chart/values.yaml](chart/values.yaml) 中的 `defrag`。
 
 有计划的 Pod 会收到 `DefragPlanned` 事件。`unplanned` 列出没有计划的 Pod。规划器无法判断的 Pod 两处都不会列出，例如使用 PersistentVolumeClaim、host port 或必需 Pod 亲和性的 Pod，以及命名空间设有 GPU 配额的 Pod。
 

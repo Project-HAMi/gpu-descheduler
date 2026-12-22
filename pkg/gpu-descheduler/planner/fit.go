@@ -1,12 +1,14 @@
 package planner
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/Project-HAMi/HAMi/pkg/device"
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	corev1 "k8s.io/api/core/v1"
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/component-helpers/resource"
@@ -103,23 +105,48 @@ func fitsRequests(c snapshot.Config, node *node, pod *corev1.Pod) bool {
 	if int64(len(node.running)) >= node.Status.Allocatable.Pods().Value() {
 		return false
 	}
-	opts := resource.PodResourcesOptions{UseStatusResources: true}
-	free := node.Status.Allocatable.DeepCopy()
-	for _, p := range node.running {
-		for name, quantity := range resource.PodRequests(p, opts) {
+	free := node.freeRequests()
+	for name, quantity := range requested(c, pod) {
+		if left := free[name]; left.Cmp(quantity) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// fitsAgain reports whether kube-scheduler puts a replacement of the running
+// Pod on its node, of which free is left. It does not when that is negative.
+func fitsAgain(c snapshot.Config, pod *corev1.Pod, free corev1.ResourceList) bool {
+	for name := range requested(c, pod) {
+		if left := free[name]; left.Sign() < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// requested returns what the Pod requests apart from HAMi's resources.
+func requested(c snapshot.Config, pod *corev1.Pod) corev1.ResourceList {
+	hami := []corev1.ResourceName{c.CountName, c.MemoryName, c.MemoryPercentName, c.CoreName, c.PriorityName}
+	requests := resource.PodRequests(pod, resource.PodResourcesOptions{UseStatusResources: true})
+	maps.DeleteFunc(requests, func(name corev1.ResourceName, quantity k8sresource.Quantity) bool {
+		return quantity.IsZero() || slices.Contains(hami, name)
+	})
+	return requests
+}
+
+// freeRequests returns what the running Pods leave of the node, below zero when
+// they request more than the node has.
+func (n *node) freeRequests() corev1.ResourceList {
+	free := n.Status.Allocatable.DeepCopy()
+	for _, p := range n.running {
+		for name, quantity := range resource.PodRequests(p, resource.PodResourcesOptions{UseStatusResources: true}) {
 			left := free[name]
 			left.Sub(quantity)
 			free[name] = left
 		}
 	}
-	hami := []corev1.ResourceName{c.CountName, c.MemoryName, c.MemoryPercentName, c.CoreName, c.PriorityName}
-	for name, quantity := range resource.PodRequests(pod, opts) {
-		left := free[name]
-		if !quantity.IsZero() && left.Cmp(quantity) < 0 && !slices.Contains(hami, name) {
-			return false
-		}
-	}
-	return true
+	return free
 }
 
 // replaceable reports whether a replacement of a running Pod is bound to nothing
