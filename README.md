@@ -144,7 +144,7 @@ The webhook does not check who calls it. A client that reaches port 8443 can use
 
 ### Expiry
 
-Needs a version after 0.0.3. With `ttlSeconds` a placement fails with the reason `Expired` when no Pod used it that long after its creation. If its Pod exists but could not be scheduled by then, the descheduler removes the GPU pin it set, so the Pod can run on any GPU. The placement stays as a record.
+Needs a version after 0.0.3. With `ttlSeconds` a placement fails with the reason `Expired` when no Pod used it that long after its creation. If its Pod exists but could not be scheduled by then, the descheduler removes the GPU pin it set, so the Pod can run on any GPU. With `evictPod` the time starts again once the old Pod is gone. The placement stays as a record.
 
 ### Phases
 

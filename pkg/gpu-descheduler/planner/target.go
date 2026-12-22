@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/Project-HAMi/HAMi/pkg/util"
 	corev1 "k8s.io/api/core/v1"
@@ -58,20 +59,54 @@ func CheckTarget(policy string, s *snapshot.Snapshot, pod *corev1.Pod, nodeName 
 	if !admits(n.Node, replacement) || !fitsRequests(s.Config, n, replacement) {
 		return fmt.Errorf("node %s does not take the Pod: check its taints, node affinity, and free CPU and memory", nodeName)
 	}
-	for i, request := range requests {
-		left := request.Nums
+	// HAMi takes all GPUs of a container from one NUMA node when the Pod asks for it.
+	groups := [][]*snapshot.GPU{gpus}
+	if bind, _ := strconv.ParseBool(pod.Annotations[numaAnnotation]); bind {
+		byNode := map[int][]*snapshot.GPU{}
 		for _, gpu := range gpus {
-			if left > 0 && fits(policy, replacement, request, gpu) {
-				left--
-				// Init containers that end give their share back, sidecars keep it.
-				if init := pod.Spec.InitContainers; i >= len(init) || util.IsSidecarContainer(&init[i]) {
-					charge(gpu, needs(request, gpu))
+			byNode[gpu.Numa] = append(byNode[gpu.Numa], gpu)
+		}
+		groups = nil
+		for _, numa := range slices.Sorted(maps.Keys(byNode)) {
+			groups = append(groups, byNode[numa])
+		}
+		if util.PolicyContains(util.GetGPUSchedulerPolicyByPod(policy, pod), util.GPUSchedulerPolicyTopology) && numaNodes(target) > 1 {
+			return errors.New("HAMi can miss the target of a Pod with numa-bind and the topology-aware policy")
+		}
+	}
+	for i, request := range requests {
+		if request.Nums == 0 {
+			continue
+		}
+		var taken []*snapshot.GPU
+		for _, group := range groups {
+			taken = nil
+			for _, gpu := range group {
+				if len(taken) < int(request.Nums) && fits(policy, replacement, request, gpu) {
+					taken = append(taken, gpu)
 				}
 			}
+			if len(taken) == int(request.Nums) {
+				break
+			}
 		}
-		if left > 0 {
+		if len(taken) < int(request.Nums) {
 			return fmt.Errorf("the target GPUs on node %s have no room for the Pod", nodeName)
+		}
+		// Init containers that end give their share back, sidecars keep it.
+		if init := pod.Spec.InitContainers; i >= len(init) || util.IsSidecarContainer(&init[i]) {
+			for _, gpu := range taken {
+				charge(gpu, needs(request, gpu))
+			}
 		}
 	}
 	return nil
+}
+
+func numaNodes(n *snapshot.Node) int {
+	nodes := map[int]bool{}
+	for _, gpu := range n.GPUs {
+		nodes[gpu.Numa] = true
+	}
+	return len(nodes)
 }

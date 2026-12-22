@@ -251,7 +251,7 @@ hami_vgpu_core_allocated_ratio{container_index="1",device_uuid="GPU-a",namespace
 // A HAMi scheduler that is still reading the nodes serves no GPUs. That is not an empty cluster.
 func TestParseMetricsOfAnUnsyncedScheduler(t *testing.T) {
 	for value, wantErr := range map[string]bool{"0": true, "1": false} {
-		if _, err := parseMetricsToClusterInfo(strings.NewReader("hami_scheduler_cache_synced " + value + "\n")); (err != nil) != wantErr {
+		if _, err := parseMetricsToClusterInfo(strings.NewReader("hami_scheduler_cache_synced{zone=\"vGPU\"} " + value + "\n")); (err != nil) != wantErr {
 			t.Errorf("synced %s: error %v", value, err)
 		}
 	}

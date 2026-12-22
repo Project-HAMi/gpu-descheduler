@@ -144,7 +144,7 @@ webhook 不检查调用者。能访问 8443 端口的客户端，只要知道 Po
 
 ### 过期
 
-需要 0.0.3 之后的版本。设置 `ttlSeconds` 后，如果创建后这么久还没有 Pod 使用 placement，它会失败，原因是 `Expired`。如果它的 Pod 已存在但到时仍无法调度，descheduler 会移除它设置的 GPU 绑定，让 Pod 可以在任意 GPU 上运行。placement 会作为记录保留。
+需要 0.0.3 之后的版本。设置 `ttlSeconds` 后，如果创建后这么久还没有 Pod 使用 placement，它会失败，原因是 `Expired`。如果它的 Pod 已存在但到时仍无法调度，descheduler 会移除它设置的 GPU 绑定，让 Pod 可以在任意 GPU 上运行。设置了 `evictPod` 时，旧 Pod 消失后重新计时。placement 会作为记录保留。
 
 ### 阶段
 

@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"gpu-descheduler/pkg/gpu-descheduler/cache"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 )
 
 // use admits a Pod to the placement of the app. It returns the Pod, which the
@@ -254,9 +255,9 @@ func TestReadyOnlyWhenPlacementsAreOffered(t *testing.T) {
 		req := httptest.NewRequest("GET", "/readyz", nil)
 		elected := make(chan struct{})
 		e.r.readyAt.Store(0)
-		check := e.r.ReadyCheck(elected)
+		check := e.r.ReadyCheck(elected, healthz.Ping)
 		close(elected)
-		stuck := (&PlacementReconciler{Client: e.client, Cache: cache.NewPlacementCache()}).ReadyCheck(elected)
+		stuck := (&PlacementReconciler{Client: e.client, Cache: cache.NewPlacementCache()}).ReadyCheck(elected, healthz.Ping)
 		if check(req) == nil || stuck(req) == nil {
 			t.Fatal("ready before the placement is offered")
 		}
@@ -266,7 +267,7 @@ func TestReadyOnlyWhenPlacementsAreOffered(t *testing.T) {
 		if err := check(req); err != nil {
 			t.Fatal(err)
 		}
-		if (&PlacementReconciler{Client: e.client, Cache: e.r.Cache}).ReadyCheck(make(chan struct{}))(req) == nil {
+		if (&PlacementReconciler{Client: e.client, Cache: e.r.Cache}).ReadyCheck(make(chan struct{}), healthz.Ping)(req) == nil {
 			t.Fatal("ready without being the leader")
 		}
 		restart()

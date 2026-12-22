@@ -229,6 +229,9 @@ const admissionGrace = time.Minute
 // PlacementRefAnnotation names the placement a Pod was created with, as <name>/<uid>.
 const PlacementRefAnnotation = "hami.placement.com/placement-ref"
 
+// SchedulerName is the scheduler a Pod has to use to get a placement.
+const SchedulerName = "hami-scheduler"
+
 // PlacementRef returns the value of PlacementRefAnnotation.
 func PlacementRef(pl *placementv1.HamiPodPlacement) string {
 	return pl.Name + "/" + string(pl.UID)

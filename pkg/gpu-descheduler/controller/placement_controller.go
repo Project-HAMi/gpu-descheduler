@@ -98,7 +98,7 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.fail(ctx, &pl, fmt.Sprintf("Duplicate ReqID detected: %s is already used by placement %s/%s", pl.Spec.ReqID, info.PlacementNS, info.PlacementName))
 	case info.PlacementUID != "" && info.PlacementUID != pl.UID:
 		return r.fail(ctx, &pl, fmt.Sprintf("ReqID %s was already used by a deleted placement with this name", pl.Spec.ReqID))
-	case info.Generation != 0 && info.Generation != pl.Generation:
+	case pod == nil && !consumedInStatus(&pl) && info.Generation != 0 && info.Generation != pl.Generation:
 		return r.fail(ctx, &pl, fmt.Sprintf(
 			"Configuration modification rejected: ReqID %s was already consumed by Pod %s/%s at %v. "+
 				"To apply new configuration, create a new HamiPodPlacement with a different ReqID.",
@@ -119,6 +119,10 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, nil
 	}
 
+	if used && info.Phase == "Observing" {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil // its Pod was just admitted
+	}
+
 	selector, err := metav1.LabelSelectorAsSelector(&pl.Spec.PodSelector)
 	if err != nil {
 		return r.fail(ctx, &pl, fmt.Sprintf("Invalid podSelector: %v", err))
@@ -133,26 +137,29 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if pl.Status.Phase == "Failed" && (pl.Spec.EvictPod != "" || pl.Status.Reason == reasonExpired) {
 		return ctrl.Result{}, nil
 	}
-	if expired(&pl) {
-		noteEviction(&pl)
+	old, err := r.podToEvict(ctx, &pl)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if old == nil && pl.Status.Phase == "EvictingOldPod" {
+		pl.Status.EvictedAt = ptr.To(metav1.Now())
+	}
+	if expired(&pl) && (old == nil || old.DeletionTimestamp == nil) {
 		pl.Status.Reason = reasonExpired
 		return r.fail(ctx, &pl, "No Pod used the placement in time")
 	}
 
 	if r.ClusterState == nil || !r.ClusterState.IsReady() {
 		klog.V(3).InfoS("Cluster state not ready, skipping validation")
+		if cached, ok := r.Cache.Get(pl.Namespace, pl.Name); ok && (cached.UID != pl.UID || cached.Generation != pl.Generation) {
+			r.Cache.Delete(pl.Namespace, pl.Name)
+		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
 	// Phase 1: evict the old Pod and wait until it is gone.
-	if pl.Spec.EvictPod != "" {
-		old, err := r.podToEvict(ctx, &pl)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if old != nil {
-			return r.evict(ctx, &pl, old, selector)
-		}
+	if old != nil {
+		return r.evict(ctx, &pl, old, selector)
 	}
 
 	// Phase 2: check the target node and GPUs
@@ -173,7 +180,6 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}
 
-	noteEviction(&pl)
 	status := pl.Status.DeepCopy()
 	if nodeExists && allDevicesValid && len(pl.Spec.GPUDevices) > 0 {
 		status.Phase = "Pending"
@@ -204,6 +210,9 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	// The cache offers a Failed placement to no Pod.
 	r.Cache.AddOrUpdate(&pl)
+	if status.Phase == "Failed" && pl.Spec.EvictPod == "" {
+		return ctrl.Result{RequeueAfter: time.Minute}, nil // the node or GPU may come back
+	}
 
 	return ctrl.Result{}, nil
 }
@@ -246,8 +255,14 @@ func (r *PlacementReconciler) placedPod(ctx context.Context, pl *placementv1.Ham
 
 // track follows the Pod until it runs on the target GPUs.
 func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPodPlacement, pod *corev1.Pod) error {
+	old, err := r.podToEvict(ctx, pl)
+	if err != nil {
+		return err
+	}
 	phase, reason, message := "Matched", "", fmt.Sprintf("Pod %s was created with this placement", pod.Name)
-	if expired(pl) && unschedulable(pod) {
+	if old != nil && old.DeletionTimestamp == nil {
+		phase, message = "Failed", fmt.Sprintf("Pod %s used the placement before Pod %s was evicted", pod.Name, old.Name)
+	} else if old == nil && expired(pl) && unschedulable(pod) {
 		if err := r.unpin(ctx, pod); err != nil {
 			return err
 		}
@@ -257,6 +272,9 @@ func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPod
 	} else if running(pod) {
 		phase, message = "Completed", fmt.Sprintf("Pod %s is running on node %s", pod.Name, pod.Spec.NodeName)
 	}
+	// First, so that a failed write offers the placement to no other Pod.
+	cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, phase)
+	r.Cache.Delete(pl.Namespace, pl.Name)
 	if pl.Status.Phase != phase || pl.Status.MatchedPodName != pod.Name {
 		pl.Status.Phase, pl.Status.Reason, pl.Status.Message, pl.Status.MatchedPodName = phase, reason, message, pod.Name
 		if pl.Status.ConsumedAt == nil {
@@ -267,8 +285,6 @@ func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPod
 		}
 		klog.InfoS("Updated placement status", "placement", klog.KObj(pl), "phase", phase, "pod", klog.KObj(pod))
 	}
-	cache.MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, phase)
-	r.Cache.Delete(pl.Namespace, pl.Name)
 	return nil
 }
 
@@ -277,19 +293,15 @@ func timeLeft(pl *placementv1.HamiPodPlacement) time.Duration {
 	if pl.Spec.TTLSeconds == 0 {
 		return 0
 	}
-	return time.Until(pl.CreationTimestamp.Add(time.Duration(pl.Spec.TTLSeconds) * time.Second))
+	start := pl.CreationTimestamp
+	if pl.Status.EvictedAt != nil {
+		start = *pl.Status.EvictedAt
+	}
+	return time.Until(start.Add(time.Duration(pl.Spec.TTLSeconds) * time.Second))
 }
 
 func expired(pl *placementv1.HamiPodPlacement) bool {
 	return pl.Spec.TTLSeconds != 0 && timeLeft(pl) <= 0
-}
-
-// noteEviction records that the Pod is gone, so that its workload gets a
-// cooldown even if no replacement uses the placement.
-func noteEviction(pl *placementv1.HamiPodPlacement) {
-	if pl.Status.Phase == "EvictingOldPod" {
-		pl.Status.EvictedAt = ptr.To(metav1.Now())
-	}
 }
 
 func unschedulable(pod *corev1.Pod) bool {
@@ -353,7 +365,7 @@ func running(pod *corev1.Pod) bool {
 // ReadyCheck fails until this process is the leader and offers every placement
 // that waits for a Pod, so the webhook gets no Pod it could not match. It gives
 // up after a minute, because the HAMi scheduler may be down.
-func (r *PlacementReconciler) ReadyCheck(elected <-chan struct{}) healthz.Checker {
+func (r *PlacementReconciler) ReadyCheck(elected <-chan struct{}, webhook healthz.Checker) healthz.Checker {
 	electedAt := sync.OnceValue(time.Now)
 	return func(req *http.Request) error {
 		if r.readyAt.Load() != 0 {
@@ -363,6 +375,10 @@ func (r *PlacementReconciler) ReadyCheck(elected <-chan struct{}) healthz.Checke
 		case <-elected:
 		default:
 			return stderrors.New("not the leader yet")
+		}
+		// Evictions start after this check, the replacements need the webhook.
+		if err := webhook(req); err != nil {
+			return err
 		}
 		if time.Since(electedAt()) < time.Minute {
 			var all placementv1.HamiPodPlacementList
@@ -406,6 +422,9 @@ func (r *PlacementReconciler) otherWithReqID(ctx context.Context, pl *placementv
 // podToEvict returns nil once the Pod is gone. A Pod younger than the placement
 // is a replacement that reuses the name, for example of a StatefulSet.
 func (r *PlacementReconciler) podToEvict(ctx context.Context, pl *placementv1.HamiPodPlacement) (*corev1.Pod, error) {
+	if pl.Spec.EvictPod == "" {
+		return nil, nil
+	}
 	var pod corev1.Pod
 	err := r.Get(ctx, client.ObjectKey{Namespace: pl.Namespace, Name: pl.Spec.EvictPod}, &pod)
 	if errors.IsNotFound(err) || (err == nil && pod.CreationTimestamp.After(pl.CreationTimestamp.Time)) {
@@ -431,22 +450,32 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 		}
 		indexes = append(indexes, index)
 	}
+	hami, err := r.ReadHAMi(ctx)
+	if errors.IsNotFound(err) {
+		// HAMi was not installed with its chart, so its defaults are the best guess.
+		hami.Device = snapshot.DefaultConfig()
+	} else if err != nil {
+		return nil, err
+	}
+	s, err := snapshot.Build(ctx, r.Client, hami.Device)
+	if err != nil {
+		return nil, err
+	}
+	if n := s.Nodes[pl.Spec.NodeName]; n != nil {
+		if !labels.SelectorFromSet(hami.NodeSelector).Matches(labels.Set(n.Labels)) {
+			return fmt.Errorf("HAMi does not schedule on node %s", n.Name), nil
+		}
+		for _, gpu := range n.GPUs {
+			if slices.Contains(indexes, gpu.Index) && (!gpu.Health || gpu.Cordoned) {
+				return fmt.Errorf("gpu-%d on node %s is unhealthy or cordoned", gpu.Index, n.Name), nil
+			}
+		}
+	}
 	// A placement can also evict a Pod to make room for another workload, whose
 	// needs are not known yet.
 	if selector.Matches(labels.Set(pod.Labels)) {
-		hami, err := r.ReadHAMi(ctx)
-		if errors.IsNotFound(err) {
-			// HAMi was not installed with its chart, so its defaults are the best guess.
-			hami.Device = snapshot.DefaultConfig()
-		} else if err != nil {
-			return nil, err
-		}
-		s, err := snapshot.Build(ctx, r.Client, hami.Device)
-		if err != nil {
-			return nil, err
-		}
-		if n := s.Nodes[pl.Spec.NodeName]; n != nil && !labels.SelectorFromSet(hami.NodeSelector).Matches(labels.Set(n.Labels)) {
-			return fmt.Errorf("HAMi does not schedule on node %s", n.Name), nil
+		if name := pod.Spec.SchedulerName; name != "" && name != cache.SchedulerName {
+			return fmt.Errorf("it uses the scheduler %s, placements work with %s only", name, cache.SchedulerName), nil
 		}
 		if err := planner.CheckTarget(hami.GPUPolicy, s, pod, pl.Spec.NodeName, indexes); !stderrors.Is(err, planner.ErrNotModelled) {
 			return err, nil
@@ -497,7 +526,7 @@ func (r *PlacementReconciler) evict(ctx context.Context, pl *placementv1.HamiPod
 		var answer errors.APIStatus
 		switch {
 		case err == nil, errors.IsNotFound(err), errors.IsConflict(err):
-		case !stderrors.As(err, &answer), errors.IsTimeout(err), errors.IsServerTimeout(err), errors.IsServiceUnavailable(err):
+		case !stderrors.As(err, &answer), errors.IsTimeout(err), errors.IsServerTimeout(err), errors.IsServiceUnavailable(err), errors.IsUnexpectedServerError(err):
 			return ctrl.Result{}, err // the eviction may have happened
 		default:
 			return r.fail(ctx, pl, fmt.Sprintf("Failed to evict old pod %s: %v", pod.Name, err))

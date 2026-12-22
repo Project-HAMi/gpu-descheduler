@@ -58,7 +58,7 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	}
 
 	// Check if Pod uses hami-scheduler
-	if pod.Spec.SchedulerName != "hami-scheduler" && pod.Spec.SchedulerName != "" {
+	if pod.Spec.SchedulerName != cache.SchedulerName && pod.Spec.SchedulerName != "" {
 		klog.V(3).InfoS("[SKIP_SCHEDULER_NAME] Skipping non-hami-scheduler Pod",
 			"namespace", pod.Namespace,
 			"name", pod.Name,
