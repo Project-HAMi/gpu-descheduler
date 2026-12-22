@@ -261,7 +261,7 @@ func addPlacement(c *eligibility.Candidate, placement *placementv1.HamiPodPlacem
 		return
 	}
 	switch placement.Status.Phase {
-	case "Matched", "Completed", "PartiallyCompleted", "Failed":
+	case "Completed", "PartiallyCompleted", "Failed":
 	default:
 		c.InPlacement = true
 	}

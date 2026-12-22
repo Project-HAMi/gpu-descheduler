@@ -142,8 +142,8 @@ Pod 保留自己的终止宽限期。比 placement 更新的 Pod 不会被驱逐
 | `EvictingOldPod` | 正在驱逐 `evictPod` 中的 Pod |
 | `Pending` | 目标已检查，等待匹配的 Pod |
 | `Matched` | 匹配的 Pod 已用这个 placement 创建 |
-| `Completed` | 匹配的 Pod 正在运行 |
-| `Failed` | 出错了，原因见 `message` |
+| `Completed` | 匹配的 Pod 正在目标 GPU 上运行。对于非 NVIDIA 的 GPU，只检查节点 |
+| `Failed` | 出错了，例如 Pod 分到了别的 GPU，原因见 `message` |
 
 ## 自动碎片整理（dry run）
 

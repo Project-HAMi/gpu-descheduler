@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,11 +23,19 @@ func (e *evictionEnv) use(name, app string) *corev1.Pod {
 	if !ok {
 		e.t.Fatalf("no placement offered to %s", name)
 	}
-	pod.Annotations = map[string]string{cache.PlacementRefAnnotation: cache.PlacementRef(pl)}
+	pod.Annotations = map[string]string{
+		cache.PlacementRefAnnotation: cache.PlacementRef(pl),
+		placementAnnotation:          "GPU-0,GPU-1,k8s-node01", "nvidia.com/use-gpuuuid": "GPU-0,GPU-1",
+	}
 	return pod
 }
 
+// run lets HAMi give the Pod GPU-0.
 func run(pod *corev1.Pod) *corev1.Pod {
+	if pod.Annotations == nil {
+		pod.Annotations = map[string]string{}
+	}
+	pod.Annotations["hami.io/vgpu-devices-allocated"] = "GPU-0,NVIDIA,1000,0:;"
 	pod.Spec.NodeName = "k8s-node01"
 	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
 	return pod
@@ -87,6 +96,101 @@ func TestPlacementFollowsItsOwnPod(t *testing.T) {
 	restart()
 	if pl, err = e.reconcile("move"); err != nil || pl.Status.Phase != "Completed" || e.offered("web") {
 		t.Fatalf("after the Pod is gone: %+v, error %v", pl.Status, err)
+	}
+}
+
+func TestCompletedOnlyOnTheTargetGPU(t *testing.T) {
+	allocated := func(value string) func(*corev1.Pod) {
+		return func(pod *corev1.Pod) { run(pod).Annotations["hami.io/vgpu-devices-allocated"] = value }
+	}
+	for name, tc := range map[string]struct {
+		change  func(*corev1.Pod)
+		phase   string
+		message string
+	}{
+		"target":       {func(pod *corev1.Pod) { run(pod) }, "Completed", "is running"},
+		"done":         {func(pod *corev1.Pod) { run(pod).Status = corev1.PodStatus{Phase: corev1.PodSucceeded} }, "Completed", "is running"},
+		"both targets": {allocated("GPU-0,NVIDIA,1000,0:;GPU-1,NVIDIA,1000,0:;"), "Completed", "is running"},
+		"MIG instance": {allocated("GPU-1[1-0],NVIDIA,1000,0:;"), "Completed", "is running"},
+		"unscheduled":  {func(*corev1.Pod) {}, "Matched", "was created"},
+		"not ready":    {func(pod *corev1.Pod) { run(pod).Status.Conditions = nil }, "Matched", "was created"},
+		"failed bind": {func(pod *corev1.Pod) {
+			allocated("GPU-2,NVIDIA,1000,0:;")(pod)
+			pod.Spec.NodeName, pod.Status = "", corev1.PodStatus{}
+		}, "Matched", "was created"},
+		"other GPU":        {allocated("GPU-2,NVIDIA,1000,0:;"), "Failed", "got GPU-2"},
+		"one other GPU":    {allocated("GPU-0,NVIDIA,1000,0:;GPU-2,NVIDIA,1000,0:;"), "Failed", "got GPU-2"},
+		"other GPU, start": {func(pod *corev1.Pod) { allocated("GPU-2,NVIDIA,1000,0:;")(pod); pod.Status = corev1.PodStatus{} }, "Failed", "got GPU-2"},
+		"pin removed": {func(pod *corev1.Pod) {
+			allocated("GPU-2,NVIDIA,1000,0:;")(pod)
+			delete(pod.Annotations, "nvidia.com/use-gpuuuid")
+		}, "Failed", "got GPU-2"},
+		"invalid": {allocated("GPU-0"), "Failed", "invalid GPU allocation"},
+		"no GPU":  {func(pod *corev1.Pod) { delete(run(pod).Annotations, "hami.io/vgpu-devices-allocated") }, "Failed", "no GPU from HAMi"},
+		"other vendor": {func(pod *corev1.Pod) {
+			delete(run(pod).Annotations, "hami.io/vgpu-devices-allocated")
+			delete(pod.Annotations, "nvidia.com/use-gpuuuid")
+		}, "Completed", "is running"},
+		"other node": {func(pod *corev1.Pod) { run(pod).Spec.NodeName = "k8s-node02" }, "Failed", "on node k8s-node02"},
+		"failed":     {func(pod *corev1.Pod) { run(pod).Status = corev1.PodStatus{Phase: corev1.PodFailed} }, "Failed", "failed before"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEvictionEnv(t, movePlacement("move", "move-1", "", "web"))
+			if _, err := e.reconcile("move"); err != nil {
+				t.Fatal(err)
+			}
+			pod := e.use("new", "web")
+			tc.change(pod)
+			if err := e.client.Create(context.Background(), pod); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				pl, err := e.reconcile("move")
+				if err != nil || pl.Status.Phase != tc.phase || !strings.Contains(pl.Status.Message, tc.message) || pl.Status.ConsumedAt == nil {
+					t.Fatalf("status %+v, error %v", pl.Status, err)
+				}
+			}
+			if e.offered("web") {
+				t.Error("offered again")
+			}
+		})
+	}
+}
+
+// Otherwise the workload would count as in a move forever.
+func TestPodGoneBeforeItRan(t *testing.T) {
+	ctx := context.Background()
+	e := newEvictionEnv(t, movePlacement("move", "move-1", "", "web"))
+	if _, err := e.reconcile("move"); err != nil {
+		t.Fatal(err)
+	}
+	pod := e.use("new", "web")
+	if err := e.client.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Matched" {
+		t.Fatalf("status %+v, error %v", pl.Status, err)
+	}
+	if err := e.client.Delete(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	for range 2 {
+		if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || pl.Status.ConsumedAt == nil || e.offered("web") {
+			t.Fatalf("status %+v, offered %v, error %v", pl.Status, e.offered("web"), err)
+		}
+	}
+}
+
+// 0.0.3 stopped at Matched and wrote no reference on the Pod.
+func TestPlacementOfAnOlderVersionIsFinished(t *testing.T) {
+	pl := movePlacement("move", "move-1", "", "web")
+	pl.Status.Phase, pl.Status.MatchedPodName = "Matched", "new"
+	pod := run(podWithLabels("new", map[string]string{"app": "web"}))
+	pod.Annotations[placementAnnotation] = "GPU-0,k8s-node01"
+	e := newEvictionEnv(t, pl, pod)
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Completed" {
+		t.Fatalf("status %+v, error %v", pl.Status, err)
 	}
 }
 
