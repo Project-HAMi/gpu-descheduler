@@ -16,19 +16,19 @@ import (
 	"gpu-descheduler/pkg/gpu-descheduler/snapshot"
 )
 
-// hamiSettings are the settings of the running HAMi scheduler that decide what fits.
-type hamiSettings struct {
-	device        snapshot.Config
-	schedulerName string
-	gpuPolicy     string
-	nodeSelector  map[string]string
+// HAMi are the settings of the running HAMi scheduler that decide what fits.
+type HAMi struct {
+	Device        snapshot.Config
+	SchedulerName string
+	GPUPolicy     string
+	NodeSelector  map[string]string
 }
 
-// readHAMi reads the ConfigMap <service>-device of HAMi's chart and the flags of
+// ReadHAMi reads the ConfigMap <service>-device of HAMi's chart and the flags of
 // the scheduler Pod behind the Service. Guessing defaults could give plans that
 // HAMi refuses, so anything missing is an error.
-func readHAMi(ctx context.Context, c kubernetes.Interface, namespace, service string) (hamiSettings, error) {
-	var h hamiSettings
+func ReadHAMi(ctx context.Context, c kubernetes.Interface, namespace, service string) (HAMi, error) {
+	var h HAMi
 	cm, err := c.CoreV1().ConfigMaps(namespace).Get(ctx, service+"-device", metav1.GetOptions{})
 	if err != nil {
 		return h, fmt.Errorf("read HAMi's device config: %w", err)
@@ -37,7 +37,7 @@ func readHAMi(ctx context.Context, c kubernetes.Interface, namespace, service st
 	if !ok {
 		return h, fmt.Errorf("ConfigMap %s/%s has no device-config.yaml", namespace, cm.Name)
 	}
-	if h.device, err = snapshot.ParseConfig([]byte(file)); err != nil {
+	if h.Device, err = snapshot.ParseConfig([]byte(file)); err != nil {
 		return h, err
 	}
 
@@ -53,7 +53,11 @@ func readHAMi(ctx context.Context, c kubernetes.Interface, namespace, service st
 		return h, fmt.Errorf("find HAMi's scheduler: %w", err)
 	}
 	for _, pod := range pods.Items {
-		if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+		// Without a ready Pod HAMi's webhook does not answer, and a replacement
+		// would go to the default scheduler.
+		if pod.DeletionTimestamp != nil || !slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}) {
 			continue
 		}
 		for _, container := range pod.Spec.Containers {
@@ -63,16 +67,16 @@ func readHAMi(ctx context.Context, c kubernetes.Interface, namespace, service st
 			}
 		}
 	}
-	return h, errors.New("found no running HAMi scheduler Pod")
+	return h, errors.New("found no ready HAMi scheduler Pod")
 }
 
 // parseFlags reads the flags like HAMi does, with its defaults.
-func (h *hamiSettings) parseFlags(args []string) error {
+func (h *HAMi) parseFlags(args []string) error {
 	flags := pflag.NewFlagSet("hami", pflag.ContinueOnError)
 	flags.ParseErrorsAllowlist.UnknownFlags = true
-	flags.StringVar(&h.schedulerName, "scheduler-name", "hami-scheduler", "")
-	flags.StringVar(&h.gpuPolicy, "gpu-scheduler-policy", "spread", "")
-	flags.StringToStringVar(&h.nodeSelector, "node-label-selector", nil, "")
+	flags.StringVar(&h.SchedulerName, "scheduler-name", "hami-scheduler", "")
+	flags.StringVar(&h.GPUPolicy, "gpu-scheduler-policy", "spread", "")
+	flags.StringToStringVar(&h.NodeSelector, "node-label-selector", nil, "")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("read the flags of HAMi's scheduler: %w", err)
 	}

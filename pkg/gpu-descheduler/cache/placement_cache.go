@@ -31,6 +31,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
@@ -780,6 +781,9 @@ type ConsumedReqInfo struct {
 	// Generation is the placement's metadata.generation when it was consumed.
 	// Zero means unknown, for example state loaded from an older file.
 	Generation int64
+	// PlacementUID tells a placement from a later one with the same name. Empty
+	// means unknown.
+	PlacementUID types.UID
 }
 
 // IsReqIDConsumed checks if the ReqID has been consumed
@@ -1169,17 +1173,17 @@ func FindPlacementForPod(pod *corev1.Pod) (*placementv1.HamiPodPlacement, bool) 
 	GetGlobalCache().Delete(pl.Namespace, pl.Name)
 	GetGlobalObservationCache().Add(pl, pod.Namespace, pod.Name)
 	MarkReqIDConsumed(pl.Spec.ReqID, pl.Namespace, pl.Name, pod.Namespace, pod.Name, "Observing")
-	setConsumedGeneration(pl.Spec.ReqID, pl.Generation)
+	setConsumedPlacement(pl)
 	return pl, true
 }
 
-// setConsumedGeneration records the placement generation a ReqID was consumed at.
-func setConsumedGeneration(reqID string, generation int64) {
+// setConsumedPlacement records which placement consumed its ReqID, and at which generation.
+func setConsumedPlacement(pl *placementv1.HamiPodPlacement) {
 	consumedReqMu.Lock()
 	defer consumedReqMu.Unlock()
-	if info, ok := consumedReqIDs[reqID]; ok {
-		info.Generation = generation
-		consumedReqIDs[reqID] = info
+	if info, ok := consumedReqIDs[pl.Spec.ReqID]; ok {
+		info.Generation, info.PlacementUID = pl.Generation, pl.UID
+		consumedReqIDs[pl.Spec.ReqID] = info
 	}
 }
 

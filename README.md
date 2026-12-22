@@ -117,7 +117,9 @@ More examples are in [deploy/yaml/pod-placement-demo.yaml](deploy/yaml/pod-place
 
 ### Eviction
 
-Before it evicts `evictPod`, the controller checks the target GPUs. They must exist and have room for the Pod. If not, the placement fails and the Pod keeps running.
+Before it evicts `evictPod`, the controller checks the target GPUs. They must exist and have room for the Pod. If not, the placement fails and the Pod keeps running. For NVIDIA GPUs in hami-core mode the check follows HAMi's own rules, for others it compares free memory and cores.
+
+The Pod keeps its own termination grace period. A Pod that is newer than the placement is never evicted: it is taken for the replacement, for example of a StatefulSet Pod that keeps its name.
 
 If the eviction is refused, for example by a PodDisruptionBudget, the placement fails and the eviction is not retried.
 

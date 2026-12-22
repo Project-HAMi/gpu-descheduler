@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,11 +11,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
+	"k8s.io/apimachinery/pkg/labels"
 
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
 	"gpu-descheduler/pkg/gpu-descheduler/cache"
 	clusterstate "gpu-descheduler/pkg/gpu-descheduler/cluster_state"
+	"gpu-descheduler/pkg/gpu-descheduler/defrag"
+	"gpu-descheduler/pkg/gpu-descheduler/planner"
+	"gpu-descheduler/pkg/gpu-descheduler/snapshot"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
@@ -31,6 +35,8 @@ type PlacementReconciler struct {
 	client.Client
 	Cache        *cache.PlacementCache
 	ClusterState *clusterstate.ClusterState
+	// ReadHAMi reads the settings of the running HAMi scheduler.
+	ReadHAMi func(context.Context) (defrag.HAMi, error)
 }
 
 func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -56,6 +62,9 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if cache.IsReqIDConsumed(pl.Spec.ReqID) {
 		consumedInfo, _ := cache.GetReqIDConsumptionInfo(pl.Spec.ReqID)
 
+		if consumedInfo.PlacementUID != "" && consumedInfo.PlacementUID != pl.UID && consumedInfo.PlacementNS == pl.Namespace && consumedInfo.PlacementName == pl.Name {
+			return r.fail(ctx, &pl, fmt.Sprintf("ReqID %s was already used by a deleted placement with this name", pl.Spec.ReqID))
+		}
 		if consumedInfo.PlacementNS == pl.Namespace && consumedInfo.PlacementName == pl.Name {
 			klog.V(3).InfoS("Placement with consumed ReqID is being reconciled, checking for configuration drift",
 				"reqID", pl.Spec.ReqID,
@@ -178,6 +187,21 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, nil
 	}
 
+	selector, err := metav1.LabelSelectorAsSelector(&pl.Spec.PodSelector)
+	if err != nil {
+		return r.fail(ctx, &pl, fmt.Sprintf("Invalid podSelector: %v", err))
+	}
+	if other, err := r.otherWithReqID(ctx, &pl); err != nil {
+		return ctrl.Result{}, err
+	} else if other != nil {
+		return r.fail(ctx, &pl, fmt.Sprintf("Duplicate ReqID detected: %s is already used by placement %s/%s", pl.Spec.ReqID, other.Namespace, other.Name))
+	}
+
+	// A refused eviction is final, also when the Pod ends later.
+	if pl.Spec.EvictPod != "" && pl.Status.Phase == "Failed" {
+		return ctrl.Result{}, nil
+	}
+
 	r.Cache.AddOrUpdate(&pl)
 
 	if r.ClusterState == nil || !r.ClusterState.IsReady() {
@@ -185,115 +209,18 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
-	// Phase 1: Handle evictPod (must be before validation!)
-	// If currently evicting (EvictingOldPod), check if Pod has completely disappeared
-	if pl.Status.Phase == "EvictingOldPod" {
-		klog.InfoS("⏳ [CHECKING_EVICTION] Checking old Pod eviction status",
-			"namespace", pl.Namespace,
-			"name", pl.Name,
-			"phase", pl.Status.Phase,
-			"evictPod", pl.Spec.EvictPod)
-
-		var targetPod corev1.Pod
-		err := r.Get(ctx, client.ObjectKey{Namespace: pl.Namespace, Name: pl.Spec.EvictPod}, &targetPod)
-
-		if err != nil && errors.IsNotFound(err) {
-			// Pod fully evicted/deleted, transition to Pending phase
-			klog.InfoS("✅ [POD_FULLY_EVICTED] Old Pod fully evicted, preparing to enter Pending phase",
-				"namespace", pl.Namespace,
-				"name", pl.Name,
-				"evictedPod", pl.Spec.EvictPod)
-
-			pl.Status.Phase = ""
-			pl.Status.Message = "Old pod evicted, waiting for new pod creation"
-
-			if updateErr := r.Status().Update(ctx, &pl); updateErr != nil {
-				klog.ErrorS(updateErr, "Failed to clear eviction status", "name", req.Name)
-				return ctrl.Result{}, updateErr
-			}
-
-			klog.InfoS("✅ [EVICTION_COMPLETE] Eviction phase complete, will perform node/GPU validation",
-				"namespace", pl.Namespace,
-				"name", pl.Name)
-
-			pl.Spec.EvictPod = "" // Clear evictPod to avoid re-triggering
-			if specErr := r.Update(ctx, &pl); specErr != nil {
-				klog.Warning(specErr, "Failed to clear evictPod field (non-critical)")
-			}
-
-			// Don't return, continue executing node/GPU validation logic below
-		} else if err != nil {
-			// Query error, continue waiting
-			klog.ErrorS(err, "❌ [CHECK_ERROR] Failed to check Pod status",
-				"namespace", pl.Namespace,
-				"podName", pl.Spec.EvictPod)
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		} else {
-			// Pod still exists, continue waiting
-			klog.V(3).InfoS("⏳ [STILL_EVICTING] Old Pod is still being evicted...",
-				"namespace", pl.Namespace,
-				"podName", pl.Spec.EvictPod,
-				"podPhase", targetPod.Status.Phase,
-				"placement", pl.Name)
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-	}
-
-	// A failed eviction, for example one a PodDisruptionBudget refused, is
-	// final: retrying it on every reconcile would loop.
-	if pl.Spec.EvictPod != "" && pl.Status.Phase == "Failed" {
-		return ctrl.Result{}, nil
-	}
-
-	// If evictPod is configured and eviction hasn't started, execute eviction
+	// Phase 1: evict the old Pod and wait until it is gone.
 	if pl.Spec.EvictPod != "" {
-		klog.InfoS("🎯 [EVICT_POD] Detected evictPod configuration, preparing to evict old Pod",
-			"namespace", pl.Namespace,
-			"placementName", pl.Name,
-			"targetPodToEvict", pl.Spec.EvictPod,
-			"currentPhase", pl.Status.Phase)
-
-		// Evicting is irreversible, so refuse it when the target cannot take the Pod.
-		if err := r.checkTargetCapacity(&pl); err != nil {
-			klog.ErrorS(err, "Target cannot take the Pod, not evicting",
-				"namespace", pl.Namespace,
-				"podName", pl.Spec.EvictPod,
-				"placementName", pl.Name)
-
-			pl.Status.Phase = "Failed"
-			pl.Status.Message = fmt.Sprintf("Not evicting pod %s: %v", pl.Spec.EvictPod, err)
-			if updateErr := r.Status().Update(ctx, &pl); updateErr != nil {
-				return ctrl.Result{}, updateErr
-			}
-			return ctrl.Result{}, nil
-		}
-
-		err := r.handleEvictPod(ctx, &pl)
+		old, err := r.podToEvict(ctx, &pl)
 		if err != nil {
-			klog.ErrorS(err, "❌ [EVICT_POD_FAILED] Failed to evict old Pod",
-				"namespace", pl.Namespace,
-				"podName", pl.Spec.EvictPod,
-				"placementName", pl.Name)
-
-			pl.Status.Phase = "Failed"
-			pl.Status.Message = fmt.Sprintf("Failed to evict old pod %s: %v", pl.Spec.EvictPod, err)
-			if updateErr := r.Status().Update(ctx, &pl); updateErr != nil {
-				klog.ErrorS(updateErr, "Failed to update placement status after eviction failure", "name", req.Name)
-				return ctrl.Result{}, updateErr
-			}
-			return ctrl.Result{}, nil
+			return ctrl.Result{}, err
 		}
-
-		klog.InfoS("✅ [EVICT_POD_SUCCESS] Old Pod eviction operation completed",
-			"namespace", pl.Namespace,
-			"evictedPod", pl.Spec.EvictPod,
-			"placementName", pl.Name,
-			"newPhase", pl.Status.Phase)
-
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		if old != nil {
+			return r.evict(ctx, &pl, old, selector)
+		}
 	}
 
-	// Phase 2: Only perform node/GPU validation if no evictPod or after eviction is complete
+	// Phase 2: check the target node and GPUs
 	nodeExists := r.ClusterState.NodeExists(pl.Spec.NodeName)
 	allDevicesValid := true
 	for _, deviceSpec := range pl.Spec.GPUDevices {
@@ -343,99 +270,138 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{}, nil
 }
 
-// checkTargetCapacity verifies the placement's target GPUs exist and can hold the
-// Pod that is about to be evicted.
-func (r *PlacementReconciler) checkTargetCapacity(pl *placementv1.HamiPodPlacement) error {
-	if len(pl.Spec.GPUDevices) == 0 {
-		return fmt.Errorf("no GPU devices specified")
+// fail marks the placement Failed.
+func (r *PlacementReconciler) fail(ctx context.Context, pl *placementv1.HamiPodPlacement, message string) (ctrl.Result, error) {
+	if pl.Status.Phase != "Failed" || pl.Status.Message != message {
+		klog.InfoS("Placement failed", "placement", klog.KObj(pl), "reason", message)
+		pl.Status.Phase = "Failed"
+		pl.Status.Message = message
+		if err := r.Status().Update(ctx, pl); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
-	indexes := make([]uint, 0, len(pl.Spec.GPUDevices))
+	r.Cache.Delete(pl.Namespace, pl.Name)
+	return ctrl.Result{}, nil
+}
+
+// otherWithReqID returns an older placement that uses the same ReqID, unless it
+// failed before a Pod used it. A failed placement gives way to a newer one too.
+func (r *PlacementReconciler) otherWithReqID(ctx context.Context, pl *placementv1.HamiPodPlacement) (*placementv1.HamiPodPlacement, error) {
+	var all placementv1.HamiPodPlacementList
+	if err := r.List(ctx, &all); err != nil {
+		return nil, err
+	}
+	for i := range all.Items {
+		other := &all.Items[i]
+		if other.Spec.ReqID != pl.Spec.ReqID || (other.Namespace == pl.Namespace && other.Name == pl.Name) ||
+			(other.Status.Phase == "Failed" && other.Status.ConsumedAt == nil) {
+			continue
+		}
+		if pl.Status.Phase == "Failed" || other.CreationTimestamp.Before(&pl.CreationTimestamp) || (other.CreationTimestamp.Equal(&pl.CreationTimestamp) &&
+			other.Namespace+"/"+other.Name < pl.Namespace+"/"+pl.Name) {
+			return other, nil
+		}
+	}
+	return nil, nil
+}
+
+// podToEvict returns nil once the Pod is gone. A Pod younger than the placement
+// is a replacement that reuses the name, for example of a StatefulSet.
+func (r *PlacementReconciler) podToEvict(ctx context.Context, pl *placementv1.HamiPodPlacement) (*corev1.Pod, error) {
+	var pod corev1.Pod
+	err := r.Get(ctx, client.ObjectKey{Namespace: pl.Namespace, Name: pl.Spec.EvictPod}, &pod)
+	if errors.IsNotFound(err) || (err == nil && pod.CreationTimestamp.After(pl.CreationTimestamp.Time)) {
+		return nil, nil
+	}
+	return &pod, err
+}
+
+// checkTarget returns a refusal when the target cannot take the Pod, and an
+// error when that cannot be told right now.
+func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.HamiPodPlacement, pod *corev1.Pod, selector labels.Selector) (refusal, err error) {
+	if len(pl.Spec.GPUDevices) == 0 {
+		return fmt.Errorf("no GPU devices specified"), nil
+	}
+	var indexes []uint
 	for _, spec := range pl.Spec.GPUDevices {
 		index, err := parseDeviceSpecFromController(spec)
 		if err != nil {
-			return err
+			return err, nil
+		}
+		if !r.ClusterState.DeviceExistsByIndexOnNode(pl.Spec.NodeName, index) {
+			return fmt.Errorf("gpu-%d not found or unhealthy on node %s", index, pl.Spec.NodeName), nil
 		}
 		indexes = append(indexes, index)
 	}
-	return r.ClusterState.CheckMoveCapacity(pl.Namespace, pl.Spec.EvictPod, pl.Spec.NodeName, indexes)
+	// A placement can also evict a Pod to make room for another workload, whose
+	// needs are not known yet.
+	if selector.Matches(labels.Set(pod.Labels)) {
+		hami, err := r.ReadHAMi(ctx)
+		if errors.IsNotFound(err) {
+			// HAMi was not installed with its chart, so its defaults are the best guess.
+			hami.Device = snapshot.DefaultConfig()
+		} else if err != nil {
+			return nil, err
+		}
+		s, err := snapshot.Build(ctx, r.Client, hami.Device)
+		if err != nil {
+			return nil, err
+		}
+		if n := s.Nodes[pl.Spec.NodeName]; n != nil && !labels.SelectorFromSet(hami.NodeSelector).Matches(labels.Set(n.Labels)) {
+			return fmt.Errorf("HAMi does not schedule on node %s", n.Name), nil
+		}
+		if err := planner.CheckTarget(hami.GPUPolicy, s, pod, pl.Spec.NodeName, indexes); !stderrors.Is(err, planner.ErrNotModelled) {
+			return err, nil
+		}
+	}
+	return r.ClusterState.CheckMoveCapacity(pl.Namespace, pod.Name, pl.Spec.NodeName, indexes), nil
 }
 
-// handleEvictPod handles evictPod logic: attempts to evict the specified old Pod
-func (r *PlacementReconciler) handleEvictPod(ctx context.Context, pl *placementv1.HamiPodPlacement) error {
-	podToEvict := pl.Spec.EvictPod
-	namespace := pl.Namespace
-
-	klog.InfoS("🔄 [EVICT_POD_ACTION] Starting Pod eviction operation",
-		"namespace", namespace,
-		"podName", podToEvict,
-		"placement", pl.Name)
-
-	// Try to get target Pod (check if it exists)
-	var targetPod corev1.Pod
-	err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: podToEvict}, &targetPod)
-
-	if err != nil {
-		if errors.IsNotFound(err) {
-			// Pod already doesn't exist, consider eviction successful
-			klog.InfoS("✅ [POD_ALREADY_EVICTED] Target Pod doesn't exist, no need to evict",
-				"namespace", namespace,
-				"podName", podToEvict,
-				"placement", pl.Name)
-
-			pl.Status.Phase = "EvictingOldPod"
-			pl.Status.Message = fmt.Sprintf("Old pod %s already evicted or not found, ready for new pod creation", podToEvict)
-			if updateErr := r.Status().Update(ctx, pl); updateErr != nil {
-				return fmt.Errorf("failed to update status after pod already evicted: %w", updateErr)
-			}
-			return nil
+// evict evicts the Pod unless it is already terminating. A restart between the
+// status update and the eviction repeats the eviction.
+func (r *PlacementReconciler) evict(ctx context.Context, pl *placementv1.HamiPodPlacement, pod *corev1.Pod, selector labels.Selector) (ctrl.Result, error) {
+	// Evicting is irreversible, so refuse it when the target cannot take the Pod.
+	if pod.DeletionTimestamp == nil {
+		refusal, err := r.checkTarget(ctx, pl, pod, selector)
+		if refusal != nil {
+			return r.fail(ctx, pl, fmt.Sprintf("Not evicting pod %s: %v", pod.Name, refusal))
 		}
-
-		// Other errors (insufficient permissions, network issues, etc.)
-		return fmt.Errorf("failed to check pod %s/%s: %w", namespace, podToEvict, err)
+		if err != nil {
+			if message := fmt.Sprintf("Waiting to evict pod %s: %v", pod.Name, err); pl.Status.Message != message {
+				pl.Status.Message = message
+				if updateErr := r.Status().Update(ctx, pl); updateErr != nil {
+					return ctrl.Result{}, updateErr
+				}
+			}
+			klog.ErrorS(err, "Cannot check the eviction target yet", "placement", klog.KObj(pl))
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
 	}
-
-	// Pod exists, execute eviction operation
-	klog.InfoS("🚪 [EVICTING_POD] Found target Pod, evicting...",
-		"namespace", namespace,
-		"podName", podToEvict,
-		"podUID", targetPod.UID,
-		"podPhase", targetPod.Status.Phase,
-		"placement", pl.Name)
-
-	// Update status to "EvictingOldPod"
-	pl.Status.Phase = "EvictingOldPod"
-	pl.Status.Message = fmt.Sprintf("Evicting old pod %s to allow migration", podToEvict)
-	if statusErr := r.Status().Update(ctx, pl); statusErr != nil {
-		return fmt.Errorf("failed to update status to EvictingOldPod: %w", statusErr)
+	if pl.Status.Phase != "EvictingOldPod" {
+		pl.Status.Phase = "EvictingOldPod"
+		pl.Status.Message = fmt.Sprintf("Evicting old pod %s to allow migration", pod.Name)
+		if err := r.Status().Update(ctx, pl); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
-
-	klog.InfoS("⏳ [STATUS_UPDATED] Status updated to EvictingOldPod",
-		"placement", pl.Name,
-		"podToEvict", podToEvict)
-
-	// Create Eviction object and execute eviction
-	eviction := &policyv1.Eviction{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      podToEvict,
-			Namespace: namespace,
-		},
-		DeleteOptions: &metav1.DeleteOptions{
-			GracePeriodSeconds: ptr.To(int64(30)), // 30 seconds graceful termination time
-		},
+	if pod.DeletionTimestamp == nil {
+		// The Pod keeps its own grace period.
+		eviction := &policyv1.Eviction{
+			ObjectMeta:    metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace},
+			DeleteOptions: &metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(pod.UID))},
+		}
+		err := r.SubResource("eviction").Create(ctx, pod, eviction)
+		var answer errors.APIStatus
+		switch {
+		case err == nil, errors.IsNotFound(err), errors.IsConflict(err):
+		case !stderrors.As(err, &answer), errors.IsTimeout(err), errors.IsServerTimeout(err), errors.IsServiceUnavailable(err):
+			return ctrl.Result{}, err // the eviction may have happened
+		default:
+			return r.fail(ctx, pl, fmt.Sprintf("Failed to evict old pod %s: %v", pod.Name, err))
+		}
+		klog.InfoS("Evicted the old Pod", "pod", klog.KObj(pod), "uid", pod.UID, "placement", klog.KObj(pl))
 	}
-
-	if evictErr := r.SubResource("eviction").Create(ctx, &targetPod, eviction); evictErr != nil && !errors.IsNotFound(evictErr) {
-		return fmt.Errorf("failed to evict pod %s/%s: %w", namespace, podToEvict, evictErr)
-	}
-
-	klog.InfoS("✅ [POD_EVICTED] Pod eviction request sent",
-		"namespace", namespace,
-		"evictedPod", podToEvict,
-		"podUID", targetPod.UID,
-		"gracePeriodSeconds", 30,
-		"placement", pl.Name)
-
-	return nil
+	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }
 
 // parseDeviceSpecFromController parses device spec in format "gpu-0/70"

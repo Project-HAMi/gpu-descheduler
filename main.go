@@ -284,6 +284,9 @@ func main() {
 		Client:       mgr.GetClient(),
 		Cache:        placementCache,
 		ClusterState: clusterState,
+		ReadHAMi: func(ctx context.Context) (defrag.HAMi, error) {
+			return defrag.ReadHAMi(ctx, k8sClient, schedulerNamespace, schedulerService)
+		},
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to setup controller")

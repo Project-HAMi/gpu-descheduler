@@ -37,7 +37,7 @@ func ago(d time.Duration) metav1.Time { return metav1.NewTime(time.Now().Add(-d)
 
 func pod(namespace, name string, gb int64) *corev1.Pod {
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(name), Labels: map[string]string{"app": name}, Annotations: map[string]string{}},
+		ObjectMeta: metav1.ObjectMeta{CreationTimestamp: ago(time.Hour), Name: name, Namespace: namespace, UID: types.UID(name), Labels: map[string]string{"app": name}, Annotations: map[string]string{}},
 		Spec: corev1.PodSpec{SchedulerName: "hami-scheduler", Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
 			"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": *resource.NewQuantity(gb<<10, resource.DecimalSI),
 		}}}}},
@@ -90,7 +90,7 @@ func hami(flags ...string) []runtime.Object {
 				{Name: "kube-scheduler", Command: []string{"kube-scheduler", "--scheduler-name=wrong"}},
 				{Name: "vgpu-scheduler-extender", Command: append([]string{"scheduler", "--scheduler-name=hami-scheduler", "--gpu-scheduler-policy=spread", "--leader-elect=true", "--device-config-file=/device-config.yaml", "-v=4"}, flags...)},
 			}},
-			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
 		},
 	}
 }
@@ -181,14 +181,14 @@ func TestFailedRun(t *testing.T) {
 		return objects
 	}
 	for want, objects := range map[string][]runtime.Object{
-		"read HAMi's device config":  nil,
-		"has no device-config.yaml":  broken(func(cm *corev1.ConfigMap, _ *corev1.Service, _ *corev1.Pod) { cm.Data = nil }),
-		"parse HAMi device config":   broken(func(cm *corev1.ConfigMap, _ *corev1.Service, _ *corev1.Pod) { cm.Data["device-config.yaml"] = "{" }),
-		"find HAMi's scheduler":      hami()[:1],
-		"selects no Pods":            broken(func(_ *corev1.ConfigMap, svc *corev1.Service, _ *corev1.Pod) { svc.Spec.Selector = nil }),
-		"no running HAMi scheduler":  hami()[:2],
-		"no running HAMi scheduler ": broken(func(_ *corev1.ConfigMap, _ *corev1.Service, pod *corev1.Pod) { pod.Status.Phase = corev1.PodPending }),
-		"read the flags":             hami("--node-label-selector=x"),
+		"read HAMi's device config": nil,
+		"has no device-config.yaml": broken(func(cm *corev1.ConfigMap, _ *corev1.Service, _ *corev1.Pod) { cm.Data = nil }),
+		"parse HAMi device config":  broken(func(cm *corev1.ConfigMap, _ *corev1.Service, _ *corev1.Pod) { cm.Data["device-config.yaml"] = "{" }),
+		"find HAMi's scheduler":     hami()[:1],
+		"selects no Pods":           broken(func(_ *corev1.ConfigMap, svc *corev1.Service, _ *corev1.Pod) { svc.Spec.Selector = nil }),
+		"no ready HAMi scheduler ":  hami()[:2],
+		"no ready HAMi scheduler":   broken(func(_ *corev1.ConfigMap, _ *corev1.Service, pod *corev1.Pod) { pod.Status.Conditions = nil }),
+		"read the flags":            hami("--node-label-selector=x"),
 	} {
 		before := testutil.ToFloat64(plansTotal.WithLabelValues(resultError))
 		r, recorder := newRunner(t, dryRun, objects, example()...)
@@ -244,7 +244,7 @@ func TestHAMiSettings(t *testing.T) {
 func TestEligiblePods(t *testing.T) {
 	placement := func(phase string, consumed *metav1.Time, change func(*placementv1.HamiPodPlacement)) client.Object {
 		p := &placementv1.HamiPodPlacement{
-			ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "team-b"},
+			ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "team-b", CreationTimestamp: ago(time.Second)},
 			Spec:       placementv1.HamiPodPlacementSpec{PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "task3"}}},
 			Status:     placementv1.HamiPodPlacementStatus{Phase: phase, ConsumedAt: consumed},
 		}
@@ -271,15 +271,19 @@ func TestEligiblePods(t *testing.T) {
 		extra  client.Object
 		moves  bool // task3
 	}{
-		"nothing else":              {dryRun, nil, true},
-		"namespace selected":        {strings.Replace(dryRun, `"namespaceSelector":{}`, `"namespaceSelector":{"matchLabels":{"defrag":"on"}}`, 1), nil, true},
-		"namespace not selected":    {strings.Replace(dryRun, `"namespaceSelector":{}`, `"namespaceSelector":{"matchLabels":{"defrag":"off"}}`, 1), nil, false},
-		"budget":                    {dryRun, budget("team-b"), false},
-		"budget elsewhere":          {dryRun, budget("team-a"), true},
-		"too young":                 {strings.Replace(dryRun, `"minPodAge":"10m"`, `"minPodAge":"2h"`, 1), nil, false},
-		"new placement":             {dryRun, placement("", nil, nil), false},
-		"waiting placement":         {dryRun, placement("Pending", nil, nil), false},
-		"evicting it":               {dryRun, placement("EvictingOldPod", nil, func(p *placementv1.HamiPodPlacement) { other(p); p.Spec.EvictPod = "task3" }), false},
+		"nothing else":           {dryRun, nil, true},
+		"namespace selected":     {strings.Replace(dryRun, `"namespaceSelector":{}`, `"namespaceSelector":{"matchLabels":{"defrag":"on"}}`, 1), nil, true},
+		"namespace not selected": {strings.Replace(dryRun, `"namespaceSelector":{}`, `"namespaceSelector":{"matchLabels":{"defrag":"off"}}`, 1), nil, false},
+		"budget":                 {dryRun, budget("team-b"), false},
+		"budget elsewhere":       {dryRun, budget("team-a"), true},
+		"too young":              {strings.Replace(dryRun, `"minPodAge":"10m"`, `"minPodAge":"2h"`, 1), nil, false},
+		"new placement":          {dryRun, placement("", nil, nil), false},
+		"waiting placement":      {dryRun, placement("Pending", nil, nil), false},
+		"evicting it":            {dryRun, placement("EvictingOldPod", nil, func(p *placementv1.HamiPodPlacement) { other(p); p.Spec.EvictPod = "task3" }), false},
+		"evicted the Pod before it": {dryRun, placement("Pending", nil, func(p *placementv1.HamiPodPlacement) {
+			other(p)
+			p.Spec.EvictPod, p.CreationTimestamp = "task3", ago(1000*time.Hour)
+		}), true},
 		"placement of another Pod":  {dryRun, placement("Pending", nil, other), true},
 		"placement elsewhere":       {dryRun, placement("Pending", nil, func(p *placementv1.HamiPodPlacement) { p.Namespace = "team-a" }), true},
 		"failed placement":          {dryRun, placement("Failed", nil, nil), true},

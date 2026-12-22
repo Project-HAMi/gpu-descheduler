@@ -1,0 +1,294 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
+	"gpu-descheduler/pkg/gpu-descheduler/cache"
+	clusterstate "gpu-descheduler/pkg/gpu-descheduler/cluster_state"
+	"gpu-descheduler/pkg/gpu-descheduler/defrag"
+)
+
+var placed = metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+
+type evictionEnv struct {
+	t       *testing.T
+	client  client.Client
+	r       *PlacementReconciler
+	evicted []policyv1.Eviction
+	refuse  error
+	// failStatus fails the next status write of this phase.
+	failStatus string
+}
+
+func newEvictionEnv(t *testing.T, objs ...client.Object) *evictionEnv {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), placementv1.AddToScheme(scheme)); err != nil {
+		t.Fatal(err)
+	}
+	e := &evictionEnv{t: t}
+	e.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&placementv1.HamiPodPlacement{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceCreate: func(ctx context.Context, c client.Client, _ string, pod, eviction client.Object, _ ...client.SubResourceCreateOption) error {
+				if e.refuse != nil {
+					return e.refuse
+				}
+				e.evicted = append(e.evicted, *eviction.(*policyv1.Eviction))
+				return c.Delete(ctx, pod)
+			},
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if phase := obj.(*placementv1.HamiPodPlacement).Status.Phase; e.failStatus != "" && phase == e.failStatus {
+					e.failStatus = ""
+					return apierrors.NewServiceUnavailable("try again")
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		}).Build()
+	e.r = &PlacementReconciler{Client: e.client, Cache: cache.InitGlobalCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults}
+	cache.InitGlobalObservationCache(nil)
+	t.Cleanup(func() {
+		cache.GetGlobalCache().Clear()
+		for _, o := range cache.GetGlobalObservationCache().ListAll() {
+			cache.GetGlobalObservationCache().Remove(o.Placement.Namespace, o.Placement.Name)
+		}
+		for _, info := range cache.ListAllConsumedReqIDs() {
+			cache.UnmarkReqIDConsumed(info.ReqID)
+		}
+	})
+	return e
+}
+
+// reconcile returns the placement afterwards and the error of the reconcile.
+func (e *evictionEnv) reconcile(name string) (*placementv1.HamiPodPlacement, error) {
+	e.t.Helper()
+	key := types.NamespacedName{Namespace: "default", Name: name}
+	_, err := e.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+	var pl placementv1.HamiPodPlacement
+	if getErr := e.client.Get(context.Background(), key, &pl); getErr != nil {
+		e.t.Fatal(getErr)
+	}
+	return &pl, err
+}
+
+func (e *evictionEnv) offered(app string) bool {
+	return len(e.r.Cache.FindMatchingPlacements("default", map[string]string{"app": app})) > 0
+}
+
+func movePlacement(name, reqID, evictPod, app string) *placementv1.HamiPodPlacement {
+	return &placementv1.HamiPodPlacement{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name), Generation: 1, CreationTimestamp: placed},
+		Spec: placementv1.HamiPodPlacementSpec{
+			ReqID: reqID, NodeName: "k8s-node01", GPUDevices: []string{"gpu-0"}, EvictPod: evictPod,
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": app}},
+		},
+	}
+}
+
+// oldPod was created age before the placement.
+func oldPod(name, app string, age time.Duration) *corev1.Pod {
+	pod := podWithLabels(name, map[string]string{"app": app})
+	pod.UID = types.UID(name + age.String())
+	pod.CreationTimestamp = metav1.NewTime(placed.Add(-age))
+	return pod
+}
+
+func TestEvictionKeepsGraceAndNamesThePod(t *testing.T) {
+	pod := oldPod("web-0", "web", time.Hour)
+	e := newEvictionEnv(t, movePlacement("move", "move-1", "web-0", "web"), pod)
+	if _, err := e.reconcile("move"); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.evicted) != 1 {
+		t.Fatalf("%d evictions, want 1", len(e.evicted))
+	}
+	if o := e.evicted[0].DeleteOptions; o.GracePeriodSeconds != nil || o.Preconditions == nil || *o.Preconditions.UID != pod.UID {
+		t.Fatalf("delete options %+v, want the Pod's UID and no grace period", o)
+	}
+
+	// A StatefulSet reuses the name.
+	if err := e.client.Create(context.Background(), oldPod("web-0", "web", -time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	pl, err := e.reconcile("move")
+	if err != nil || pl.Status.Phase != "Pending" || len(e.evicted) != 1 || pl.Generation != 1 || pl.Spec.EvictPod == "" {
+		t.Fatalf("phase %q, %d evictions, generation %d, error %v", pl.Status.Phase, len(e.evicted), pl.Generation, err)
+	}
+}
+
+func TestInterruptedEvictionIsRepeated(t *testing.T) {
+	pl := movePlacement("move", "move-1", "old", "web")
+	pl.Status.Phase = "EvictingOldPod" // the process ended before the eviction
+	e := newEvictionEnv(t, pl, oldPod("old", "web", time.Hour))
+	if _, err := e.reconcile("move"); err != nil || len(e.evicted) != 1 {
+		t.Fatalf("%d evictions, error %v, want 1", len(e.evicted), err)
+	}
+}
+
+func TestRefusedEvictionIsReportedAfterAFailedWrite(t *testing.T) {
+	e := newEvictionEnv(t, movePlacement("move", "move-1", "old", "web"), oldPod("old", "web", time.Hour))
+	e.refuse, e.failStatus = apierrors.NewTooManyRequests("budget", 0), "Failed"
+	if _, err := e.reconcile("move"); err == nil {
+		t.Fatal("the failed status write was not returned")
+	}
+	for range 2 {
+		if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || e.offered("web") {
+			t.Fatalf("phase %q, offered %v, error %v", pl.Status.Phase, e.offered("web"), err)
+		}
+	}
+}
+
+// The target can fill up between the status write and the repeated eviction.
+func TestInterruptedEvictionChecksTheTargetAgain(t *testing.T) {
+	pl := movePlacement("move", "move-1", "old", "web")
+	pl.Status.Phase, pl.Spec.GPUDevices = "EvictingOldPod", []string{"gpu-7"}
+	e := newEvictionEnv(t, pl, oldPod("old", "web", time.Hour))
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || len(e.evicted) != 0 {
+		t.Fatalf("status %+v, %d evictions, error %v", pl.Status, len(e.evicted), err)
+	}
+	if err := e.client.Delete(context.Background(), oldPod("old", "web", time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || e.offered("web") {
+		t.Fatalf("after the Pod ended: %+v, offered %v, error %v", pl.Status, e.offered("web"), err)
+	}
+}
+
+func TestUnansweredEvictionIsRepeated(t *testing.T) {
+	for _, unanswered := range []error{errors.New("connection reset"), apierrors.NewServiceUnavailable("try again")} {
+		e := newEvictionEnv(t, movePlacement("move", "move-1", "old", "web"), oldPod("old", "web", time.Hour))
+		e.refuse = unanswered
+		if pl, err := e.reconcile("move"); err == nil || pl.Status.Phase != "EvictingOldPod" {
+			t.Fatalf("%v: phase %q, error %v", unanswered, pl.Status.Phase, err)
+		}
+		e.refuse = nil
+		if _, err := e.reconcile("move"); err != nil || len(e.evicted) != 1 {
+			t.Fatalf("%v: %d evictions, error %v", unanswered, len(e.evicted), err)
+		}
+	}
+}
+
+func TestDuplicateReqIDEvictsOnce(t *testing.T) {
+	first, second := movePlacement("b", "same", "old-b", "b"), movePlacement("a", "same", "old-a", "a")
+	second.CreationTimestamp = metav1.NewTime(placed.Add(time.Second))
+	e := newEvictionEnv(t, first, second, oldPod("old-a", "a", time.Hour), oldPod("old-b", "b", time.Hour))
+	for range 2 {
+		pl, err := e.reconcile("a")
+		if err != nil || pl.Status.Phase != "Failed" || !strings.Contains(pl.Status.Message, "already used by placement default/b") || e.offered("a") {
+			t.Fatalf("status %+v, error %v", pl.Status, err)
+		}
+	}
+	if pl, err := e.reconcile("b"); err != nil || pl.Status.Phase != "EvictingOldPod" || len(e.evicted) != 1 {
+		t.Fatalf("phase %q, %d evictions, error %v", pl.Status.Phase, len(e.evicted), err)
+	}
+}
+
+// A newer placement may have taken over the ReqID of a failed one.
+func TestFailedPlacementGivesWayToANewerOne(t *testing.T) {
+	first, second := movePlacement("a", "same", "", "a"), movePlacement("b", "same", "", "b")
+	first.Status.Phase = "Failed"
+	second.CreationTimestamp = metav1.NewTime(placed.Add(time.Second))
+	e := newEvictionEnv(t, first, second)
+	if pl, err := e.reconcile("b"); err != nil || pl.Status.Phase != "Pending" {
+		t.Fatalf("status %+v, error %v", pl.Status, err)
+	}
+	if pl, err := e.reconcile("a"); err != nil || pl.Status.Phase != "Failed" || e.offered("a") {
+		t.Fatalf("status %+v, error %v", pl.Status, err)
+	}
+}
+
+func TestInvalidSelectorDoesNotEvict(t *testing.T) {
+	pl := movePlacement("move", "move-1", "old", "web")
+	pl.Spec.PodSelector = metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: "In"}}}
+	e := newEvictionEnv(t, pl, oldPod("old", "web", time.Hour))
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || len(e.evicted) != 0 {
+		t.Fatalf("phase %q, %d evictions, error %v", pl.Status.Phase, len(e.evicted), err)
+	}
+}
+
+func TestRecreatedPlacementWithUsedReqIDFails(t *testing.T) {
+	e := newEvictionEnv(t, movePlacement("move", "move-1", "", "web"))
+	if _, err := e.reconcile("move"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cache.FindPlacementForPod(podWithLabels("new", map[string]string{"app": "web"})); !ok {
+		t.Fatal("placement not offered")
+	}
+	recreated := movePlacement("move", "move-1", "", "web")
+	if err := e.client.Delete(context.Background(), recreated); err != nil {
+		t.Fatal(err)
+	}
+	recreated.UID = "recreated"
+	if err := e.client.Create(context.Background(), recreated); err != nil {
+		t.Fatal(err)
+	}
+	if pl, err := e.reconcile("move"); err != nil || pl.Status.Phase != "Failed" || !strings.Contains(pl.Status.Message, "deleted placement") {
+		t.Fatalf("status %+v, error %v", pl.Status, err)
+	}
+}
+
+// The metrics have room for the Pod, HAMi's rules do not: 100 cores need a GPU alone.
+func TestEvictionFollowsHAMisRules(t *testing.T) {
+	gpus := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("1000"), "nvidia.com/gpucores": resource.MustParse("100")}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "k8s-node01", Annotations: map[string]string{
+			"hami.io/node-nvidia-register": `[{"id":"GPU-1864e608-c5ce-a88f-c536-8e07b15a3743","count":10,"devmem":10240,"devcore":100,"type":"NVIDIA","mode":"hami-core","health":true}]`,
+		}},
+		Status: corev1.NodeStatus{Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("10"), "pods": resource.MustParse("110")}},
+	}
+	neighbour := oldPod("neighbour", "other", time.Hour)
+	neighbour.Annotations = map[string]string{
+		"hami.io/vgpu-node":              "k8s-node01",
+		"hami.io/vgpu-devices-allocated": "GPU-1864e608-c5ce-a88f-c536-8e07b15a3743,NVIDIA,1000,0:;",
+	}
+	neighbour.Spec.NodeName = "k8s-node01"
+	pod := oldPod("old", "web", time.Hour)
+	pod.Spec.Containers = []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Limits: gpus, Requests: gpus}}}
+
+	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, "hami-scheduler-device")
+	for name, tc := range map[string]struct {
+		objs    []client.Object
+		hami    error
+		phase   string
+		evicted int
+		message string
+	}{
+		"shared GPU":              {objs: []client.Object{neighbour}, phase: "Failed", message: "no room"},
+		"free GPU":                {phase: "EvictingOldPod", evicted: 1},
+		"HAMi without its chart":  {objs: []client.Object{neighbour}, hami: notFound, phase: "Failed", message: "no room"},
+		"HAMi cannot be read now": {hami: errors.New("no running scheduler"), message: "Waiting to evict pod old: no running scheduler"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objs := []client.Object{movePlacement("move", "move-1", "old", "web"), node.DeepCopy(), pod.DeepCopy()}
+			for _, o := range tc.objs {
+				objs = append(objs, o.DeepCopyObject().(client.Object))
+			}
+			e := newEvictionEnv(t, objs...)
+			if tc.hami != nil {
+				e.r.ReadHAMi = func(context.Context) (defrag.HAMi, error) { return defrag.HAMi{}, tc.hami }
+			}
+			pl, err := e.reconcile("move")
+			if err != nil || pl.Status.Phase != tc.phase || len(e.evicted) != tc.evicted || !strings.Contains(pl.Status.Message, tc.message) {
+				t.Fatalf("status %+v, %d evictions, error %v", pl.Status, len(e.evicted), err)
+			}
+		})
+	}
+}
