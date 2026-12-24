@@ -58,7 +58,6 @@ spec:
   gpuDevices:
     - gpu-0
   evictPod: my-job-6cd5964877-zdb5z   # optional, the Pod to evict
-  ttlSeconds: 600                     # optional, time limit
 ```
 
 The new Pod must use `schedulerName: hami-scheduler` and match `podSelector`. More examples: [pod-placement-demo.yaml](deploy/yaml/pod-placement-demo.yaml).

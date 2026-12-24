@@ -58,7 +58,6 @@ spec:
   gpuDevices:
     - gpu-0
   evictPod: my-job-6cd5964877-zdb5z   # 可选，要驱逐的 Pod
-  ttlSeconds: 600                     # 可选，时限
 ```
 
 新 Pod 必须使用 `schedulerName: hami-scheduler`，并匹配 `podSelector`。更多示例：[pod-placement-demo.yaml](deploy/yaml/pod-placement-demo.yaml)。
