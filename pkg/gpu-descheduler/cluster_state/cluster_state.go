@@ -45,6 +45,7 @@ type ClusterState struct {
 	maxRetriesBeforeRediscover int
 	lastRediscoverTime         time.Time     // Last rediscovery time, for cooldown mechanism
 	rediscoverCooldown         time.Duration // Rediscovery cooldown duration
+	retryInterval              time.Duration // wait after a failed sync, no placement moves until one succeeds
 }
 
 // NodeInfo represents device information for a single node
@@ -94,22 +95,22 @@ func NewClusterState(schedulerURL string, rediscoverFn RediscoverFunc) *ClusterS
 		maxRetriesBeforeRediscover: 3,                // After 3 consecutive failures, try to rediscover URL
 		lastRediscoverTime:         time.Time{},      // Zero value means never rediscovered
 		rediscoverCooldown:         30 * time.Second, // At least 30 seconds between rediscoveries
+		retryInterval:              5 * time.Second,
 	}
 }
 
 // StartSync starts the periodic sync goroutine, interval is the sync interval (e.g., 10*time.Second)
 func (cs *ClusterState) StartSync(interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
 	klog.InfoS("Starting cluster state sync", "interval", interval)
 
-	cs.SyncNow()
-
 	for {
+		cs.SyncNow()
+		wait := interval
+		if !cs.IsReady() {
+			wait = min(interval, cs.retryInterval)
+		}
 		select {
-		case <-ticker.C:
-			cs.SyncNow()
+		case <-time.After(wait):
 		case <-cs.stopCh:
 			klog.Info("Stopping cluster state sync")
 			return
