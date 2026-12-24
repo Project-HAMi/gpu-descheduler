@@ -28,7 +28,7 @@ To fuzz a parser, for example the HAMi metrics parser:
 go test ./pkg/schedulerclient -run '^$' -fuzz FuzzParseMetrics -fuzztime 30s
 ```
 
-To build the image, run `./build-image.sh`. See the [README](README.md) for deployment.
+To build the image, run `./build-image.sh`. See [docs/details.md](docs/details.md) for deployment.
 
 ## Submitting a change
 
