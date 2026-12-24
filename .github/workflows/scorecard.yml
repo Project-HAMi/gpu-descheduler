@@ -15,7 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
-      checks: read # SAST and CI-Tests read the check runs of merged PRs
       contents: read
       security-events: write
       id-token: write
