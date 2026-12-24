@@ -35,10 +35,11 @@ var errMoving = errors.New("a move is not finished")
 type history struct {
 	moves   map[types.UID]int    // per blocked Pod, since the cooldown
 	stopped map[types.UID]string // why no more Pods move for a blocked Pod
+	failed  map[types.UID]bool   // a move for the blocked Pod failed
 }
 
 func (r *Runner) history(ctx context.Context, now time.Time) (history, error) {
-	h := history{map[types.UID]int{}, map[types.UID]string{}}
+	h := history{map[types.UID]int{}, map[types.UID]string{}, map[types.UID]bool{}}
 	if r.Config.Mode != ModeExecute {
 		return h, nil
 	}
@@ -75,6 +76,7 @@ func (r *Runner) history(ctx context.Context, now time.Time) (history, error) {
 		}
 		h.moves[blocked]++
 		if failure != "" {
+			h.failed[blocked] = true
 			h.stopped[blocked] = fmt.Sprintf("placement %s/%s failed: %s", pl.Namespace, pl.Name, failure)
 		} else if h.stopped[blocked] == "" && h.moves[blocked] >= r.Config.MaxMovesPerPlan {
 			h.stopped[blocked] = "it is still blocked after the moves"
@@ -85,7 +87,7 @@ func (r *Runner) history(ctx context.Context, now time.Time) (history, error) {
 
 // move starts the first move of the first plan that may still finish. The next
 // run plans the rest again, so every eviction follows a check of the current state.
-func (r *Runner) move(ctx context.Context, s *snapshot.Snapshot, plans []planner.Plan, ids []Plan, h history) error {
+func (r *Runner) move(ctx context.Context, s *snapshot.Snapshot, plans []planner.Plan, ids []Plan, h history, reservations bool) error {
 	for i, plan := range plans {
 		if h.moves[plan.Blocked.UID]+len(plan.Moves) > r.Config.MaxMovesPerPlan {
 			continue
@@ -96,6 +98,15 @@ func (r *Runner) move(ctx context.Context, s *snapshot.Snapshot, plans []planner
 			return err
 		}
 		pl.Labels[blockedLabel] = string(plan.Blocked.UID)
+		if reservations {
+			// Before the eviction, the controller does the same for the target.
+			if refusal, err := r.reserveFreed(ctx, plan); err != nil {
+				return err
+			} else if refusal != nil {
+				klog.InfoS("Auto-defrag skips a plan", "blocked", klog.KObj(plan.Blocked), "reason", refusal.Error())
+				continue
+			}
+		}
 		if err := r.Client.Create(ctx, pl); err != nil {
 			return fmt.Errorf("create the placement: %w", err)
 		}

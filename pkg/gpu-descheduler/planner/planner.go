@@ -56,7 +56,9 @@ type Plan struct {
 	Blocked *corev1.Pod
 	Node    string
 	Frees   string
-	Moves   []Move
+	// Mem (MiB) and Cores are what Blocked takes of the GPU.
+	Mem, Cores int64
+	Moves      []Move
 	// FreeBefore and FreeAfter are the largest free block on the node's usable
 	// GPUs in MiB, without and with the moves.
 	FreeBefore, FreeAfter int64
@@ -470,7 +472,8 @@ func (s *search) keepBest(int) {
 }
 
 func (s *search) plan() *Plan {
-	plan := &Plan{Blocked: s.blocked, Node: s.node.Name, Frees: s.free.ID}
+	need := needs(s.request, s.free)
+	plan := &Plan{Blocked: s.blocked, Node: s.node.Name, Frees: s.free.ID, Mem: need.mem, Cores: need.cores}
 	for _, step := range s.best {
 		plan.Moves = append(plan.Moves, Move{
 			Pod: step.pod.Pod, From: step.from.ID, To: step.to.ID, Mem: step.pod.Devices[0].Usedmem,

@@ -64,6 +64,16 @@ tests:
         template: rbac/leader-election.yaml
         documentIndex: 0
 
+  - it: lets the controller reserve GPUs in HAMi
+    template: rbac/clusterrole.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["hami.io"]
+            resources: ["gpureservations"]
+            verbs: ["get", "list", "create", "delete"]
+
   - it: lets the snapshot read Nodes and ResourceQuotas
     template: rbac/clusterrole.yaml
     asserts:

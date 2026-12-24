@@ -138,7 +138,7 @@ If the eviction is refused, for example by a PodDisruptionBudget, the placement 
 
 An evicted Job Pod counts against the Job's `backoffLimit`, unless the Job's `podFailurePolicy` ignores the `DisruptionTarget` condition.
 
-The freed capacity is not reserved. Another Pod can take it before the replacement is scheduled. See [#10](https://github.com/Project-HAMi/gpu-descheduler/issues/10). A reservation in the HAMi scheduler is planned in [Project-HAMi/HAMi#3541](https://github.com/Project-HAMi/HAMi/issues/3541).
+With `scheduler.gpuReservations.enabled=true` in the HAMi chart the controller has HAMi hold the target GPUs for the replacement before it evicts the Pod, and does not evict it when HAMi cannot. The hold is a `GPUReservation` that ends when the replacement runs, the placement fails or after twice `ttlSeconds`, an hour at most. Only the Pod that gets the placement can use it, the webhook gives that Pod the label `hami.placement.com/placement-uid`. There is none for MIG and MPS, for GPUs of other vendors, when `podSelector` does not match the evicted Pod, or when the number of GPUs in the placement is not the number the Pod uses. Without it another Pod can take the target before the replacement is scheduled.
 
 ### Permissions
 
@@ -185,7 +185,7 @@ A blocked Pod with a plan gets a `DefragPlanned` event. `unplanned` lists the bl
 
 With `defrag.mode=Execute` the descheduler also restarts the Pods. It creates a `HamiPodPlacement` for one Pod, waits until the replacement runs on its new GPU and then plans again, so that a plan of several moves is checked before each of them. The Pod gets a `Descheduled` event.
 
-The freed GPU is not reserved, so another Pod can take it before the blocked Pod does. HAMi's default `spread` policy makes that more likely, `binpack` less. Set it per Pod with the annotation `hami.io/gpu-scheduler-policy: binpack`, or for the cluster with `scheduler.defaultSchedulerPolicy.gpuSchedulerPolicy=binpack` in the HAMi chart. After a failed move, or when the Pod is still blocked after `maxMovesPerPlan` moves, the blocked Pod gets a `DefragAborted` event and no Pod is moved for it until `cooldown` has passed. A Pod is never moved back.
+With `scheduler.gpuReservations.enabled=true` in the HAMi chart the freed GPU is held for the blocked Pod from before the first eviction, and a plan that HAMi cannot hold it for moves nothing. Otherwise another Pod can take the GPU before the blocked Pod does. HAMi's default `spread` policy makes that more likely, `binpack` less. Set it per Pod with the annotation `hami.io/gpu-scheduler-policy: binpack`, or for the cluster with `scheduler.defaultSchedulerPolicy.gpuSchedulerPolicy=binpack` in the HAMi chart. After a failed move, or when the Pod is still blocked after `maxMovesPerPlan` moves, the blocked Pod gets a `DefragAborted` event and no Pod is moved for it until `cooldown` has passed. A Pod is never moved back.
 
 To stop, set the mode to `Disabled`. A move that is running still finishes or expires. Delete its placement only after that, because the descheduler needs it to take the GPU pin off a replacement that does not fit:
 

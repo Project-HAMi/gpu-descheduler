@@ -149,7 +149,8 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		"annotationCount", len(annotations),
 		"annotations", annotations)
 
-	patches := buildAnnotationPatches(pod.Annotations, annotations)
+	patches := append(buildPatches("annotations", pod.Annotations, annotations),
+		buildPatches("labels", pod.Labels, map[string]string{cache.PlacementUIDLabel: string(placement.UID)})...)
 
 	klog.InfoS("[SUCCESS] Webhook processing completed, returning Patch response",
 		"namespace", pod.Namespace,
@@ -187,11 +188,11 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	return resp
 }
 
-func buildAnnotationPatches(existing map[string]string, toAdd map[string]string) (patches []map[string]interface{}) {
+func buildPatches(field string, existing, toAdd map[string]string) (patches []map[string]interface{}) {
 	if len(existing) == 0 {
 		patches = append(patches, map[string]interface{}{
 			"op":    "add",
-			"path":  "/metadata/annotations",
+			"path":  "/metadata/" + field,
 			"value": toAdd,
 		})
 	} else {
@@ -199,7 +200,7 @@ func buildAnnotationPatches(existing map[string]string, toAdd map[string]string)
 			escaped := strings.ReplaceAll(k, "/", "~1")
 			patches = append(patches, map[string]interface{}{
 				"op":    "add",
-				"path":  fmt.Sprintf("/metadata/annotations/%s", escaped),
+				"path":  fmt.Sprintf("/metadata/%s/%s", field, escaped),
 				"value": v,
 			})
 		}

@@ -230,6 +230,10 @@ const admissionGrace = 90 * time.Second
 // PlacementRefAnnotation names the placement a Pod was created with, as <name>/<uid>.
 const PlacementRefAnnotation = "hami.placement.com/placement-ref"
 
+// PlacementUIDLabel has the UID of the placement a Pod was created with. Unlike
+// the podSelector of the placement it matches no other Pod of the workload.
+const PlacementUIDLabel = "hami.placement.com/placement-uid"
+
 // OriginalPinAnnotation keeps the GPUs the user pinned the Pod to, which the
 // webhook replaces with the target.
 const OriginalPinAnnotation = "hami.placement.com/original-pin"

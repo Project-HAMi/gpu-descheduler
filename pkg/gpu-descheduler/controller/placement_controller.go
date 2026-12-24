@@ -5,6 +5,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,7 +18,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
 	"gpu-descheduler/pkg/gpu-descheduler/cache"
@@ -28,6 +31,7 @@ import (
 	"gpu-descheduler/pkg/gpu-descheduler/uuidkey"
 
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
@@ -251,6 +255,7 @@ func (r *PlacementReconciler) fail(ctx context.Context, pl *placementv1.HamiPodP
 		if err := r.Status().Update(ctx, pl); err != nil {
 			return ctrl.Result{}, err
 		}
+		r.unreserve(ctx, pl)
 	}
 	r.Cache.Delete(pl.Namespace, pl.Name)
 	return ctrl.Result{}, nil
@@ -318,6 +323,9 @@ func (r *PlacementReconciler) track(ctx context.Context, pl *placementv1.HamiPod
 			return err
 		}
 		klog.InfoS("Updated placement status", "placement", klog.KObj(pl), "phase", phase, "pod", klog.KObj(pod))
+		if phase == "Failed" {
+			r.unreserve(ctx, pl)
+		}
 	}
 	return nil
 }
@@ -526,11 +534,68 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 		if name := pod.Spec.SchedulerName; name != "" && name != cache.SchedulerName {
 			return fmt.Errorf("it uses the scheduler %s, placements work with %s only", name, cache.SchedulerName), nil
 		}
-		if err := planner.CheckTarget(hami.GPUPolicy, s, pod, pl.Spec.NodeName, indexes); !stderrors.Is(err, planner.ErrNotModelled) {
+		err := planner.CheckTarget(hami.GPUPolicy, s, pod, pl.Spec.NodeName, indexes)
+		if stderrors.Is(err, planner.ErrNotModelled) {
+			err = r.ClusterState.CheckMoveCapacity(pl.Namespace, pod.Name, pl.Spec.NodeName, indexes)
+		}
+		if err != nil || !hami.Reservations {
 			return err, nil
 		}
+		return r.reserveTarget(ctx, pl, pod, s, indexes)
 	}
 	return r.ClusterState.CheckMoveCapacity(pl.Namespace, pod.Name, pl.Spec.NodeName, indexes), nil
+}
+
+// reserveTarget holds the target GPUs in HAMi for the replacement, so that no
+// other Pod takes them after the eviction. HAMi cannot do that for MIG and MPS, and
+// with more targets than GPUs in use it is open which ones the Pod gets.
+func (r *PlacementReconciler) reserveTarget(ctx context.Context, pl *placementv1.HamiPodPlacement, pod *corev1.Pod, s *snapshot.Snapshot, indexes []uint) (refusal, err error) {
+	i := slices.IndexFunc(s.Allocated, func(p snapshot.AllocatedPod) bool { return p.UID == pod.UID })
+	n := s.Nodes[pl.Spec.NodeName]
+	if i < 0 || n == nil {
+		return nil, nil
+	}
+	var mem, cores int64
+	for _, d := range s.Allocated[i].Devices {
+		mem, cores = max(mem, int64(d.Usedmem)), max(cores, int64(d.Usedcores))
+	}
+	replacement := &metav1.LabelSelector{MatchLabels: map[string]string{cache.PlacementUIDLabel: string(pl.UID)}}
+	spec := defrag.ReservationSpec{NodeName: n.Name, PodSelector: replacement, TakesOver: []types.UID{pod.UID}, TTLSeconds: 2 * pl.Spec.TTLSeconds}
+	if spec.TTLSeconds == 0 {
+		spec.TTLSeconds = math.MaxInt64 // as long as HAMi allows
+	}
+	for _, gpu := range n.GPUs {
+		if !slices.Contains(indexes, gpu.Index) {
+			continue
+		}
+		if gpu.Mode == "mig" || gpu.Mode == "mps" {
+			return nil, nil
+		}
+		spec.Devices = append(spec.Devices, defrag.ReservedDevice{UUID: gpu.ID, MemoryMiB: mem, Cores: cores})
+	}
+	if len(spec.Devices) == 0 || len(spec.Devices) != len(s.Allocated[i].Devices) {
+		return nil, nil
+	}
+	u := reservation(pl)
+	u.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(pl, placementv1.GroupVersion.WithKind("HamiPodPlacement"))})
+	u.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "gpu-descheduler"})
+	return defrag.Reserve(ctx, r.Client, u, spec)
+}
+
+func reservation(pl *placementv1.HamiPodPlacement) *unstructured.Unstructured {
+	return defrag.Reservation(pl.Namespace, "placement-"+string(pl.UID))
+}
+
+// unreserve gives the target back after a failure. Otherwise HAMi does it once
+// the replacement runs, or after the time limit.
+func (r *PlacementReconciler) unreserve(ctx context.Context, pl *placementv1.HamiPodPlacement) {
+	if pl.Spec.EvictPod == "" {
+		return
+	}
+	// Without the CRD there is no such kind.
+	if err := r.Delete(ctx, reservation(pl)); client.IgnoreNotFound(err) != nil && !meta.IsNoMatchError(err) {
+		klog.ErrorS(err, "Cannot delete the GPU reservation", "placement", klog.KObj(pl))
+	}
 }
 
 // evict evicts the Pod unless it is already terminating. A restart between the
