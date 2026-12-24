@@ -53,6 +53,8 @@ const (
 // PlacementReconciler is responsible for watching HamiPodPlacement CRD and maintaining cache and status
 type PlacementReconciler struct {
 	client.Client
+	// APIReader reads without the cache.
+	APIReader    client.Reader
 	Cache        *cache.PlacementCache
 	ClusterState *clusterstate.ClusterState
 	// ReadHAMi reads the settings of the running HAMi scheduler.
@@ -631,6 +633,14 @@ func (r *PlacementReconciler) evict(ctx context.Context, pl *placementv1.HamiPod
 		return ctrl.Result{RequeueAfter: time.Second}, nil // it would miss the webhook
 	}
 	if pod.DeletionTimestamp == nil {
+		// The status update above starts another run, whose cache may not show the eviction yet.
+		var live corev1.Pod
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(pod), &live); client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, err
+		}
+		if live.UID != pod.UID || live.DeletionTimestamp != nil {
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
 		// The Pod keeps its own grace period.
 		eviction := &policyv1.Eviction{
 			ObjectMeta:    metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace},

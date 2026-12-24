@@ -40,7 +40,7 @@ func TestPlacementWithMissingTargetDoesNotEvict(t *testing.T) {
 		},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod, pl).WithStatusSubresource(pl).Build()
-	r := &PlacementReconciler{Client: c, Cache: cache.NewPlacementCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults, Recorder: events.NewFakeRecorder(10)}
+	r := &PlacementReconciler{Client: c, APIReader: c, Cache: cache.NewPlacementCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults, Recorder: events.NewFakeRecorder(10)}
 
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "move"}}); err != nil {
 		t.Fatal(err)

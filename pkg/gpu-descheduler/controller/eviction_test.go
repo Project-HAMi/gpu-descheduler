@@ -69,7 +69,7 @@ func newEvictionEnv(t *testing.T, objs ...client.Object) *evictionEnv {
 				return c.SubResource(sub).Update(ctx, obj, opts...)
 			},
 		}).Build()
-	e.r = &PlacementReconciler{Client: e.client, Cache: cache.InitGlobalCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults, Recorder: e.events}
+	e.r = &PlacementReconciler{Client: e.client, APIReader: e.client, Cache: cache.InitGlobalCache(), ClusterState: clusterstate.NewFakeClusterState(), ReadHAMi: hamiDefaults, Recorder: e.events}
 	e.r.readyAt.Store(1)
 	t.Cleanup(func() {
 		cache.GetGlobalCache().Clear()
@@ -134,6 +134,25 @@ func TestEvictionKeepsGraceAndNamesThePod(t *testing.T) {
 	pl, err := e.reconcile("move")
 	if err != nil || pl.Status.Phase != "Pending" || len(e.evicted) != 1 || pl.Generation != 1 || pl.Spec.EvictPod == "" {
 		t.Fatalf("phase %q, %d evictions, generation %d, error %v", pl.Status.Phase, len(e.evicted), pl.Generation, err)
+	}
+}
+
+func TestEvictionIsNotRepeatedWithAStaleCache(t *testing.T) {
+	pod := oldPod("old", "web", time.Hour)
+	e := newEvictionEnv(t, movePlacement("move", "move-1", "old", "web"), pod.DeepCopy())
+	e.r.Client = interceptor.NewClient(e.client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if got, ok := obj.(*corev1.Pod); ok && key.Name == "old" {
+				pod.DeepCopyInto(got)
+				return nil
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	for range 2 {
+		if _, err := e.reconcile("move"); err != nil || len(e.evicted) != 1 || len(e.events.Events) != 1 {
+			t.Fatalf("%d evictions, %d events, error %v, want one of each", len(e.evicted), len(e.events.Events), err)
+		}
 	}
 }
 
