@@ -225,6 +225,7 @@ func main() {
 
 	reconciler := &controller.PlacementReconciler{
 		Client:       mgr.GetClient(),
+		APIReader:    mgr.GetAPIReader(),
 		Cache:        placementCache,
 		ClusterState: clusterState,
 		ReadHAMi: func(ctx context.Context) (defrag.HAMi, error) {
