@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 IMAGE=$1
 CLUSTER=gpu-descheduler-e2e
 KUBECONFIG=$(mktemp)
+HAMI=$(mktemp -d)
 export KUBECONFIG
 
 finish() {
@@ -18,7 +19,7 @@ finish() {
     kubectl -n kube-system logs ds/hami-device-plugin -c device-plugin --tail=30 || true
   fi
   kind delete cluster --name $CLUSTER
-  rm -rf "$KUBECONFIG" "${HAMI:-}"
+  rm -rf "$KUBECONFIG" "$HAMI"
   exit $status
 }
 
@@ -147,7 +148,6 @@ step "Other Pods do not take the GPUs during a move"
 clean
 # No HAMi release has GPUReservations yet. Install the first one that has them
 # above, with them enabled, and drop this build.
-HAMI=$(mktemp -d)
 git -C "$HAMI" init -q
 git -C "$HAMI" fetch -q --depth 1 https://github.com/Project-HAMi/HAMi.git 503b7e4acc39718ba5a5240a998f05583b6657d2
 git -C "$HAMI" checkout -q FETCH_HEAD
