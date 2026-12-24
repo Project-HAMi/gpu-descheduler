@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 IMAGE=$1
 CLUSTER=gpu-descheduler-e2e
 KUBECONFIG=$(mktemp)
+HAMI=$(mktemp -d)
 export KUBECONFIG
 
 finish() {
@@ -18,7 +19,7 @@ finish() {
     kubectl -n kube-system logs ds/hami-device-plugin -c device-plugin --tail=30 || true
   fi
   kind delete cluster --name $CLUSTER
-  rm -f "$KUBECONFIG"
+  rm -rf "$KUBECONFIG" "$HAMI"
   exit $status
 }
 
@@ -42,16 +43,17 @@ descheduler() { # <mode>
     --set defrag.mode="$1" --set defrag.interval=3s --set defrag.minPending=3s --set defrag.minPodAge=3s >/dev/null
 }
 
-# pod_spec <MiB>
+# pod_spec <MiB> [seconds it takes to stop]
 pod_spec() {
-  echo "{terminationGracePeriodSeconds: 0, containers: [{name: app, image: registry.k8s.io/pause:3.10,
+  echo "{terminationGracePeriodSeconds: ${2:-0}, containers: [{name: app, image: registry.k8s.io/pause:3.10,
+    ${2:+lifecycle: {preStop: {sleep: {seconds: $2\}\}\},}
     env: [{name: CUDA_DISABLE_CONTROL, value: 'true'}], resources: {limits: {nvidia.com/gpu: 1, nvidia.com/gpumem: $1}}}]}"
 }
 
-deployment() { # <name> <MiB> <opt in>
+deployment() { # <name> <MiB> <opt in> [seconds it takes to stop]
   kubectl apply -f - <<YAML
 {apiVersion: apps/v1, kind: Deployment, metadata: {name: $1}, spec: {selector: {matchLabels: {app: $1}},
-  template: {metadata: {labels: {app: $1, hami.io/defrag-opt-in: "$3"}}, spec: $(pod_spec "$2")}}}
+  template: {metadata: {labels: {app: $1, hami.io/defrag-opt-in: "$3"}}, spec: $(pod_spec "$2" "${4:-}")}}}
 YAML
   kubectl rollout status "deploy/$1" --timeout=120s
 }
@@ -63,10 +65,15 @@ YAML
 }
 
 # Free memory after this: 28, 16 and 16 GiB, so 30 GiB fit on no GPU.
-fragment() {
+fragment() { # [seconds small takes to stop]
   deployment big-1 24576 false
   deployment big-2 24576 false
-  deployment small 12288 true
+  deployment small 12288 true "${1:-}"
+}
+
+clean() {
+  kubectl delete pods,deploy,hamipodplacements --all
+  kubectl wait pods --all --for=delete --timeout=60s
 }
 
 planned() { kubectl get events --field-selector "reason=DefragPlanned,involvedObject.name=$1" -o name | grep -q .; }
@@ -80,6 +87,7 @@ phase() { kubectl get hamipodplacements -o jsonpath='{.items[*].status.phase}'; 
 in_phase() { [ "$(phase)" = "$1" ]; }
 pin='.metadata.annotations.nvidia\.com/use-gpuuuid'
 small() { kubectl get pods -l app=small -o "jsonpath={.items[*]$1}"; }
+leaving() { [ -n "$(small .metadata.deletionTimestamp)" ]; }
 gpu() { kubectl get pods "$@" -o json | jq -r '(.items[0] // .).metadata.annotations["hami.io/vgpu-devices-allocated"] | split(",")[0]'; }
 
 trap finish EXIT
@@ -123,9 +131,7 @@ check [ "$(gpu -l app=small)" != "$from" ]
 check [ "$(small .metadata.uid)" != "$old" ]
 
 step "A replacement that cannot be scheduled loses its GPU pin"
-kubectl delete pod/train deploy/big-1 deploy/big-2 deploy/small
-kubectl delete hamipodplacements --all
-kubectl wait pods --all --for=delete --timeout=60s
+clean
 fragment
 kubectl rollout pause deploy/small
 kubectl patch "$(kubectl get rs -l app=small -o name)" --type=merge -p '{"spec":{"template":{"spec":{"nodeSelector":{"no":"node"}}}}}'
@@ -137,4 +143,37 @@ kubectl patch "$(kubectl get hamipodplacements -o name)" --type=merge -p '{"spec
 until_true 60 in_phase Failed
 check [ -z "$(small "$pin")" ]
 check [ "$(small .status.phase)" = Pending ]
+
+step "Other Pods do not take the GPUs during a move"
+clean
+# No HAMi release has GPUReservations yet. Install the first one that has them
+# above, with them enabled, and drop this build.
+git -C "$HAMI" init -q
+git -C "$HAMI" fetch -q --depth 1 https://github.com/Project-HAMi/HAMi.git 503b7e4acc39718ba5a5240a998f05583b6657d2
+git -C "$HAMI" checkout -q FETCH_HEAD
+docker build -q -t projecthami/hami:e2e -f - "$HAMI" <<'DOCKERFILE'
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
+WORKDIR /src
+COPY . .
+RUN go build -buildvcs=false -o /out/scheduler ./cmd/scheduler && \
+  go build -buildvcs=false -o /out/nvidia-device-plugin ./cmd/device-plugin/nvidia
+FROM projecthami/hami:v2.11.1@sha256:b38b7dcb9d6009ff9aa737d23f4a7d5214adc76799c89e365d8b9970f3276093
+COPY --from=build /out /k8s-vgpu/bin
+DOCKERFILE
+kind load docker-image projecthami/hami:e2e --name $CLUSTER
+helm upgrade hami "$HAMI/charts/hami" -n kube-system --reset-then-reuse-values --wait --timeout 300s \
+  --set scheduler.gpuReservations.enabled=true --set global.imageTag=e2e >/dev/null
+fragment 8
+old=$(small .metadata.uid)
+from=$(gpu -l app=small)
+pod train-3 30720
+until_true 90 leaving
+pod thief-1 28000 # fits only the GPU that small leaves
+pod thief-2 14000 # two of these fit only with the GPU that small moves to
+pod thief-3 14000
+kubectl wait pod/train-3 --for=condition=Ready --timeout=120s
+until_true 60 in_phase Completed
+check [ "$(gpu train-3)" = "$from" ]
+check [ "$(gpu -l app=small)" != "$from" ]
+check [ "$(small .metadata.uid)" != "$old" ]
 step "Passed"
