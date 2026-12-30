@@ -13,10 +13,17 @@ updates:
           - k8s.io/*
           - sigs.k8s.io/*
       go-dependencies:
+        patterns:
+          - '*'
+        exclude-patterns:
+          - k8s.io/*
+          - sigs.k8s.io/*
         update-types:
           - minor
           - patch
     ignore:
+      # HAMi is pinned to a commit by hand. Its v2 tags are not valid Go module versions.
+      - dependency-name: github.com/Project-HAMi/HAMi
       # controller-runtime v0.25 does not build with Kubernetes 0.38. Remove this with the next minor release.
       - dependency-name: k8s.io/api
         versions: ['>=0.38.0']
