@@ -194,15 +194,11 @@ func (s *Snapshot) addPod(pod *corev1.Pod) {
 		klog.ErrorS(err, "Skipping Pod with an invalid GPU allocation", "pod", klog.KObj(pod))
 		return
 	}
-	// Until the init containers finish, HAMi counts the peak of both phases.
-	// A running scheduler keeps that peak for a Pod that is already terminating,
-	// a restarted one does not. The snapshot follows the restarted one.
-	effective := device.CollapseInitContainerUsage(pod, raw)
-	if util.AllNonSidecarInitContainersSucceeded(pod) {
-		effective = device.SteadyStateDeviceUsage(pod, raw)
-	}
+	// HAMi keeps the share of finished init containers, because they run again
+	// after a sandbox restart. HAMi v2.11 and earlier free it, so there the
+	// snapshot shows less room than HAMi has, never more.
 	var devices device.ContainerDevices
-	for _, d := range effective[nvidiaDevice] {
+	for _, d := range device.CollapseInitContainerUsage(pod, raw)[nvidiaDevice] {
 		devices = append(devices, d...)
 	}
 	if len(devices) == 0 {

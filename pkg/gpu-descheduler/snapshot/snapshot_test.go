@@ -74,8 +74,9 @@ func TestUsageMatchesSchedulerMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, value := range map[string]func(*GPU) int64{
-		"hami_gpu_memory_limit_bytes":     func(g *GPU) int64 { return g.Devmem << 20 },
-		"hami_gpu_memory_allocated_bytes": func(g *GPU) int64 { return g.UsedMem << 20 },
+		"hami_gpu_memory_limit_bytes": func(g *GPU) int64 { return g.Devmem << 20 },
+		// metrics.txt is from a HAMi that freed 1500 MiB when the init container of init-done ended.
+		"hami_gpu_memory_allocated_bytes": func(g *GPU) int64 { return (g.UsedMem - 1500) << 20 },
 		"hami_gpu_core_limit_ratio":       func(g *GPU) int64 { return g.Devcore },
 		"hami_gpu_core_allocated_ratio":   func(g *GPU) int64 { return g.UsedCores },
 		"hami_gpu_shared_count":           func(g *GPU) int64 { return g.UsedSlots },
@@ -117,7 +118,7 @@ func TestAllocatedPods(t *testing.T) {
 	}
 	want := map[string]int64{
 		"plain": 4000, "two-containers": 2000, "percentage": 2457, "sidecar": 1200,
-		"init-running": 6000, "init-done": 1500, "terminating": 800,
+		"init-running": 6000, "init-done": 3000, "terminating": 800,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
