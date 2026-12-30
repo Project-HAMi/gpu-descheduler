@@ -95,7 +95,7 @@ repository:
           repository.
       - name: govulncheck
         type: SCA
-        version: v1.10.0
+        version: v1.11.0
         rulesets:
           - built-in
         integration:
@@ -119,7 +119,7 @@ repository:
           Scans Go code and workflows on every pull request and weekly.
       - name: Trivy
         type: SCA
-        version: v0.74.0
+        version: v0.77.0
         rulesets:
           - built-in
         integration:
@@ -145,7 +145,7 @@ repository:
           parser for 60 seconds each on every pull request.
       - name: OpenSSF Scorecard
         type: other
-        version: v2.5.0
+        version: v2.6.0
         rulesets:
           - default
         integration:

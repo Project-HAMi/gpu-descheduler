@@ -149,7 +149,7 @@ clean
 # No HAMi release has GPUReservations yet. Install the first one that has them
 # above, with them enabled, and drop this build.
 git -C "$HAMI" init -q
-git -C "$HAMI" fetch -q --depth 1 https://github.com/Project-HAMi/HAMi.git 503b7e4acc39718ba5a5240a998f05583b6657d2
+git -C "$HAMI" fetch -q --depth 1 https://github.com/Project-HAMi/HAMi.git 29f9724de326b98112af14b609c30124aab2c63c
 git -C "$HAMI" checkout -q FETCH_HEAD
 docker build -q -t projecthami/hami:e2e -f - "$HAMI" <<'DOCKERFILE'
 FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
