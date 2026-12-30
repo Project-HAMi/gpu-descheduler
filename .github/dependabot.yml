@@ -16,6 +16,16 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      # controller-runtime v0.25 does not build with Kubernetes 0.38. Remove this with the next minor release.
+      - dependency-name: k8s.io/api
+        versions: ['>=0.38.0']
+      - dependency-name: k8s.io/apimachinery
+        versions: ['>=0.38.0']
+      - dependency-name: k8s.io/client-go
+        versions: ['>=0.38.0']
+      - dependency-name: k8s.io/component-helpers
+        versions: ['>=0.38.0']
 
   - package-ecosystem: docker
     directory: /
