@@ -147,12 +147,16 @@ func TestGPUMissingInOldMetrics(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	cs := clusterstate.NewClusterState(server.URL, nil)
+	go cs.StartSync(time.Hour)
+	defer cs.Stop()
+	for !cs.IsReady() {
+		time.Sleep(10 * time.Millisecond)
+	}
 	pl := movePlacement("move", "move-1", "web-0", "web")
-	pl.CreationTimestamp = metav1.NewTime(time.Now().Add(2 * time.Second)) // after the first sync
+	pl.CreationTimestamp = metav1.NewTime(cs.GetLastSyncTime().Add(time.Second))
 	e := newEvictionEnv(t, pl, oldPod("web-0", "web", time.Hour))
-	e.r.ClusterState = clusterstate.NewClusterState(server.URL, nil)
-	go e.r.ClusterState.StartSync(time.Hour)
-	defer e.r.ClusterState.Stop()
+	e.r.ClusterState = cs
 	for deadline := time.Now().Add(10 * time.Second); len(e.evicted) == 0; time.Sleep(50 * time.Millisecond) {
 		pl, err := e.reconcile("move")
 		if err != nil || pl.Status.Phase == "Failed" || time.Now().After(deadline) {
