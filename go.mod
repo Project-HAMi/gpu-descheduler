@@ -3,7 +3,7 @@ module gpu-descheduler
 go 1.27.5
 
 require (
-	github.com/Project-HAMi/HAMi v0.0.0-20261201103236-1204f6fcfcc7
+	github.com/Project-HAMi/HAMi v0.0.0-20261223111053-f0949f1b9a26
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.75.0
 	github.com/spf13/pflag v1.1.0
@@ -53,7 +53,7 @@ require (
 	github.com/prometheus/procfs v0.22.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
