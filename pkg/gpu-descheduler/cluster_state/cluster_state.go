@@ -39,6 +39,7 @@ type ClusterState struct {
 	client                     *schedulerclient.Client
 	clientMu                   sync.RWMutex // Mutex specifically protecting the client field
 	stopCh                     chan struct{}
+	refreshCh                  chan struct{}
 	infoPrinted                bool // flag to indicate if detailed info has been printed (print only once)
 	rediscoverFn               RediscoverFunc
 	consecutiveFailures        int
@@ -90,6 +91,7 @@ func NewClusterState(schedulerURL string, rediscoverFn RediscoverFunc) *ClusterS
 		nodes:                      make(map[string]*NodeInfo),
 		client:                     schedulerclient.NewClient(schedulerURL),
 		stopCh:                     make(chan struct{}),
+		refreshCh:                  make(chan struct{}, 1),
 		rediscoverFn:               rediscoverFn,
 		consecutiveFailures:        0,
 		maxRetriesBeforeRediscover: 3,                // After 3 consecutive failures, try to rediscover URL
@@ -111,10 +113,19 @@ func (cs *ClusterState) StartSync(interval time.Duration) {
 		}
 		select {
 		case <-time.After(wait):
+		case <-cs.refreshCh:
 		case <-cs.stopCh:
 			klog.Info("Stopping cluster state sync")
 			return
 		}
+	}
+}
+
+// Refresh makes the sync goroutine sync now instead of after the interval.
+func (cs *ClusterState) Refresh() {
+	select {
+	case cs.refreshCh <- struct{}{}:
+	default: // one is already waiting
 	}
 }
 

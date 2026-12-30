@@ -169,7 +169,7 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.fail(ctx, &pl, "No Pod used the placement in time")
 	}
 
-	if r.ClusterState == nil || !r.ClusterState.IsReady() {
+	if r.ClusterState == nil || !r.ClusterState.IsReady() || r.outdated(&pl) {
 		klog.V(3).InfoS("Cluster state not ready, skipping validation")
 		if cached, ok := r.Cache.Get(pl.Namespace, pl.Name); ok && (cached.UID != pl.UID || cached.Generation != pl.Generation) {
 			r.Cache.Delete(pl.Namespace, pl.Name)
@@ -246,6 +246,23 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// outdated reports whether a target GPU is missing in metrics older than the
+// placement, and asks HAMi for new ones. HAMi reports no GPUs for a node while
+// its device plugin restarts.
+func (r *PlacementReconciler) outdated(pl *placementv1.HamiPodPlacement) bool {
+	if !r.ClusterState.GetLastSyncTime().Before(pl.CreationTimestamp.Time) {
+		return false
+	}
+	missing := slices.ContainsFunc(pl.Spec.GPUDevices, func(spec string) bool {
+		index, err := parseDeviceSpecFromController(spec)
+		return err == nil && !r.ClusterState.DeviceExistsByIndexOnNode(pl.Spec.NodeName, index)
+	})
+	if missing {
+		r.ClusterState.Refresh()
+	}
+	return missing
 }
 
 // fail marks the placement Failed.
