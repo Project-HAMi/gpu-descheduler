@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -134,6 +135,29 @@ func TestEvictionKeepsGraceAndNamesThePod(t *testing.T) {
 	pl, err := e.reconcile("move")
 	if err != nil || pl.Status.Phase != "Pending" || len(e.evicted) != 1 || pl.Generation != 1 || pl.Spec.EvictPod == "" {
 		t.Fatalf("phase %q, %d evictions, generation %d, error %v", pl.Status.Phase, len(e.evicted), pl.Generation, err)
+	}
+}
+
+// HAMi reports no GPUs while its device plugin restarts.
+func TestGPUMissingInOldMetrics(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) > 1 {
+			_, _ = w.Write([]byte(`hami_node_gpu_overview{node="k8s-node01",device_uuid="GPU-a",device_index="0",device_cores="100",device_memory_limit="10240",device_type="NVIDIA A100"} 0` + "\n"))
+		}
+	}))
+	defer server.Close()
+	pl := movePlacement("move", "move-1", "web-0", "web")
+	pl.CreationTimestamp = metav1.NewTime(time.Now().Add(2 * time.Second)) // after the first sync
+	e := newEvictionEnv(t, pl, oldPod("web-0", "web", time.Hour))
+	e.r.ClusterState = clusterstate.NewClusterState(server.URL, nil)
+	go e.r.ClusterState.StartSync(time.Hour)
+	defer e.r.ClusterState.Stop()
+	for deadline := time.Now().Add(10 * time.Second); len(e.evicted) == 0; time.Sleep(50 * time.Millisecond) {
+		pl, err := e.reconcile("move")
+		if err != nil || pl.Status.Phase == "Failed" || time.Now().After(deadline) {
+			t.Fatalf("phase %q, message %q, error %v", pl.Status.Phase, pl.Status.Message, err)
+		}
 	}
 }
 
