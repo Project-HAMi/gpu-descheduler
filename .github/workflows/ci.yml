@@ -117,7 +117,7 @@ jobs:
           go-version: ${{ steps.go.outputs.version }}
 
       - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   helm-lint:
     runs-on: ubuntu-latest
@@ -130,7 +130,7 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v4.3.2
+          version: v4.3.3
 
       - name: Lint chart
         run: helm lint chart
@@ -139,7 +139,7 @@ jobs:
         run: helm template gpu-descheduler chart > /dev/null
 
       - name: Install helm-unittest
-        run: helm plugin install https://github.com/helm-unittest/helm-unittest.git --version v1.2.1 --verify=false
+        run: helm plugin install https://github.com/helm-unittest/helm-unittest.git --version v1.3.0 --verify=false
 
       - name: Unit test chart
         run: helm unittest chart
@@ -199,7 +199,7 @@ jobs:
       - name: Scan image
         run: >-
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
-          ghcr.io/aquasecurity/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+          ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
           image --scanners vuln --ignore-unfixed --exit-code 1 --no-progress
           gpu-descheduler-webhook:ci
 
