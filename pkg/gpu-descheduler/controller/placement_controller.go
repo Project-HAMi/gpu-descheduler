@@ -736,7 +736,6 @@ func StartClusterStateSync(schedulerURL string, syncInterval time.Duration, redi
 	}
 
 	cs := clusterstate.NewClusterState(schedulerURL, rediscoverFn)
-	//cs := clusterstate.NewFakeClusterState()
 	go cs.StartSync(syncInterval)
 
 	klog.InfoS("Cluster state sync started",
@@ -744,37 +743,7 @@ func StartClusterStateSync(schedulerURL string, syncInterval time.Duration, redi
 		"syncInterval", syncInterval,
 		"autoRediscover", rediscoverFn != nil)
 
-	printClusterStateInfo(cs)
-
 	return cs
-}
-
-// printClusterStateInfo prints cluster state information (for debugging)
-func printClusterStateInfo(cs *clusterstate.ClusterState) {
-	klog.InfoS("========== Cluster State Information ==========")
-	klog.InfoS("Total nodes in cluster:", "count", len(cs.GetAllNodes()))
-
-	for nodeName, nodeInfo := range cs.GetAllNodes() {
-		klog.InfoS("--- Node Details ---",
-			"nodeName", nodeName,
-			"healthy", nodeInfo.Healthy,
-			"gpuCount", len(nodeInfo.DevicesByIndex))
-
-		for deviceIndex, deviceInfo := range nodeInfo.DevicesByIndex {
-			klog.InfoS("GPU Device",
-				"nodeName", nodeName,
-				"deviceIndex", deviceIndex,
-				"deviceType", deviceInfo.Type,
-				"deviceVendor", deviceInfo.DeviceVendor,
-				"devmem(MB)", deviceInfo.Devmem,
-				"devcore", deviceInfo.Devcore,
-				"health", deviceInfo.Health,
-				"mode", deviceInfo.Mode,
-				"numa", deviceInfo.Numa)
-		}
-	}
-
-	klog.InfoS("========== End of Cluster State Information ==========")
 }
 
 // consumedInStatus reports whether the placement's status shows that a Pod
