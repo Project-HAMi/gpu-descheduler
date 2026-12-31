@@ -599,7 +599,7 @@ func (r *PlacementReconciler) reserveTarget(ctx context.Context, pl *placementv1
 		return nil, nil
 	}
 	u := reservation(pl)
-	u.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(pl, placementv1.GroupVersion.WithKind("HamiPodPlacement"))})
+	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: placementv1.GroupVersion.String(), Kind: "HamiPodPlacement", Name: pl.Name, UID: pl.UID}})
 	u.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "gpu-descheduler"})
 	return defrag.Reserve(ctx, r.Client, u, spec)
 }
