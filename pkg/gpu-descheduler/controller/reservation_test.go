@@ -114,6 +114,10 @@ func TestTargetIsReservedBeforeTheEviction(t *testing.T) {
 				fmt.Sprint(spec["podSelector"]) != "map[matchLabels:map["+cache.PlacementUIDLabel+":"+string(got.UID)+"]]" || spec["ttlSeconds"] != ttl || u.GetOwnerReferences()[0].Name != "move" {
 				t.Errorf("got %v", u)
 			}
+			// Blocking needs a right on the finalizers of the placement where the API server checks that.
+			if u.GetOwnerReferences()[0].BlockOwnerDeletion != nil {
+				t.Error("the reservation blocks the deletion of its placement")
+			}
 
 			// The replacement goes somewhere else.
 			replacement := oldPod("new", "web", -time.Second)
