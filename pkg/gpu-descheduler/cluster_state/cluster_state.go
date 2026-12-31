@@ -319,15 +319,6 @@ func (cs *ClusterState) printDetailedNodeInfo(newNodes map[string]*NodeInfo, tot
 			len(newNodes), totalGPUs, healthy))
 }
 
-// GetNode retrieves information for a specified node (read-only)
-func (cs *ClusterState) GetNode(nodeName string) (*NodeInfo, bool) {
-	cs.mu.RLock()
-	defer cs.mu.RUnlock()
-
-	node, ok := cs.nodes[nodeName]
-	return node, ok
-}
-
 // GetAllNodes retrieves information for all nodes (read-only)
 func (cs *ClusterState) GetAllNodes() map[string]*NodeInfo {
 	cs.mu.RLock()
@@ -347,19 +338,6 @@ func (cs *ClusterState) NodeExists(nodeName string) bool {
 
 	node, ok := cs.nodes[nodeName]
 	return ok && node != nil && len(node.Devices) > 0
-}
-
-// DeviceExistsOnNode checks if the specified GPU device exists on the node (by UUID)
-func (cs *ClusterState) DeviceExistsOnNode(nodeName, deviceUUID string) bool {
-	cs.mu.RLock()
-	defer cs.mu.RUnlock()
-
-	node, ok := cs.nodes[nodeName]
-	if !ok || node == nil {
-		return false
-	}
-	dev, exists := node.Devices[deviceUUID]
-	return exists && dev != nil && dev.Health
 }
 
 // DeviceExistsByIndexOnNode checks if the GPU device with the specified index exists on the node (by Index)

@@ -132,19 +132,6 @@ func (pc *PlacementCache) FindMatchingPlacements(namespace string, podLabels map
 	return matched
 }
 
-// FindByReqID finds placement by reqID (global search, cross-namespace)
-func (pc *PlacementCache) FindByReqID(reqID string) (*placementv1.HamiPodPlacement, bool) {
-	pc.mu.RLock()
-	defer pc.mu.RUnlock()
-
-	for _, pl := range pc.placements {
-		if pl.Spec.ReqID == reqID {
-			return pl.DeepCopy(), true
-		}
-	}
-	return nil, false
-}
-
 // ListAll returns all cached placements (for debugging or management interfaces)
 func (pc *PlacementCache) ListAll() []*placementv1.HamiPodPlacement {
 	pc.mu.RLock()
@@ -155,27 +142,6 @@ func (pc *PlacementCache) ListAll() []*placementv1.HamiPodPlacement {
 		result = append(result, pl.DeepCopy())
 	}
 	return result
-}
-
-// ListByNamespace returns all placements under the specified namespace
-func (pc *PlacementCache) ListByNamespace(namespace string) []*placementv1.HamiPodPlacement {
-	pc.mu.RLock()
-	defer pc.mu.RUnlock()
-
-	var result []*placementv1.HamiPodPlacement
-	for key, pl := range pc.placements {
-		if extractNamespace(key) == namespace {
-			result = append(result, pl.DeepCopy())
-		}
-	}
-	return result
-}
-
-// Count returns the total number of records in cache
-func (pc *PlacementCache) Count() int {
-	pc.mu.RLock()
-	defer pc.mu.RUnlock()
-	return len(pc.placements)
 }
 
 // Clear clears the entire cache (mainly used for testing)
