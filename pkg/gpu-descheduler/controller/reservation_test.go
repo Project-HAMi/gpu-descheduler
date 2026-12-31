@@ -131,3 +131,20 @@ func TestTargetIsReservedBeforeTheEviction(t *testing.T) {
 		})
 	}
 }
+
+func TestReservationEndsWhenTheTargetIsLost(t *testing.T) {
+	pl := movePlacement("move", "move-1", "old", "web")
+	pl.Spec.GPUDevices = []string{"gpu-9"}
+	pl.Status.Phase = "EvictingOldPod"
+	e := newEvictionEnv(t, pl)
+	u := reservation(pl)
+	if err := e.client.Create(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.reconcile("move"); err != nil || got.Status.Phase != "Failed" {
+		t.Fatalf("status %+v, error %v", got.Status, err)
+	}
+	if err := e.client.Get(context.Background(), client.ObjectKeyFromObject(u), u); !apierrors.IsNotFound(err) {
+		t.Errorf("still reserved after the failure, error %v", err)
+	}
+}

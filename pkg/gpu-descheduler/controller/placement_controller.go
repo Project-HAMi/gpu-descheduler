@@ -238,6 +238,9 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			"name", pl.Name,
 			"phase", status.Phase,
 			"message", status.Message)
+		if status.Phase == "Failed" {
+			r.unreserve(ctx, &pl)
+		}
 	}
 	// The cache offers a Failed placement to no Pod.
 	r.Cache.AddOrUpdate(&pl)
