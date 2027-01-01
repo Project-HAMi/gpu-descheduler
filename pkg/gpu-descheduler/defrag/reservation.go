@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -61,7 +62,23 @@ func Reserve(ctx context.Context, c client.Client, u *unstructured.Unstructured,
 	if u.Object["spec"], err = runtime.DefaultUnstructuredConverter.ToUnstructured(&spec); err != nil {
 		return nil, err
 	}
-	if err := c.Create(ctx, u); err != nil && !apierrors.IsAlreadyExists(err) {
+	err = c.Create(ctx, u)
+	if apierrors.IsAlreadyExists(err) {
+		// Only reuse what still holds what spec asks for, HAMi keeps the old one otherwise.
+		old := Reservation(u.GetNamespace(), u.GetName())
+		switch err = c.Get(ctx, client.ObjectKeyFromObject(old), old); {
+		case apierrors.IsNotFound(err):
+			err = c.Create(ctx, u)
+		case err != nil:
+		case !covers(old, spec):
+			if err = client.IgnoreNotFound(c.Delete(ctx, old)); err == nil {
+				err = c.Create(ctx, u)
+			}
+		default:
+			err = nil
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("reserve the GPU: %w", err)
 	}
 	var phase, message string
@@ -95,17 +112,6 @@ func (r *Runner) reserveFreed(ctx context.Context, plan planner.Plan) (refusal, 
 		}
 	}
 	u := Reservation(plan.Blocked.Namespace, "defrag-"+string(plan.Blocked.UID))
-	switch err := r.Client.Get(ctx, client.ObjectKeyFromObject(u), u); {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		return nil, fmt.Errorf("read the reservation: %w", err)
-	case !covers(u, spec):
-		// The plan changed since the last move.
-		if err := r.Client.Delete(ctx, u); client.IgnoreNotFound(err) != nil {
-			return nil, fmt.Errorf("delete the old reservation: %w", err)
-		}
-	}
-	u = Reservation(u.GetNamespace(), u.GetName())
 	u.SetLabels(map[string]string{"app.kubernetes.io/managed-by": "gpu-descheduler", blockedLabel: string(plan.Blocked.UID)})
 	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: plan.Blocked.Name, UID: plan.Blocked.UID}})
 	return Reserve(ctx, r.Client, u, spec)
@@ -121,6 +127,7 @@ func covers(u *unstructured.Unstructured, spec ReservationSpec) bool {
 	}
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &old) == nil && old.Status.Phase != "Released" &&
 		old.Spec.NodeName == spec.NodeName && slices.Equal(old.Spec.Devices, spec.Devices) &&
+		old.Spec.PodUID == spec.PodUID && equality.Semantic.DeepEqual(old.Spec.PodSelector, spec.PodSelector) &&
 		!slices.ContainsFunc(spec.TakesOver, func(uid types.UID) bool { return !slices.Contains(old.Spec.TakesOver, uid) })
 }
 
