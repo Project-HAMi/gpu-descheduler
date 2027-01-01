@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,6 +54,10 @@ func newEvictionEnv(t *testing.T, objs ...client.Object) *evictionEnv {
 		t.Fatal(err)
 	}
 	e := &evictionEnv{t: t, events: events.NewFakeRecorder(10)}
+	hasNode := slices.ContainsFunc(objs, func(o client.Object) bool { _, ok := o.(*corev1.Node); return ok })
+	if !hasNode {
+		objs = append(objs, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8s-node01"}})
+	}
 	e.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&placementv1.HamiPodPlacement{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourceCreate: func(ctx context.Context, c client.Client, _ string, pod, eviction client.Object, _ ...client.SubResourceCreateOption) error {

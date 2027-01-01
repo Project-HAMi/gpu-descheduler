@@ -187,7 +187,10 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	allDevicesValid := true
 	var unhealthy error
 	var node corev1.Node
-	if err := r.Get(ctx, client.ObjectKey{Name: pl.Spec.NodeName}, &node); client.IgnoreNotFound(err) != nil {
+	if err := r.Get(ctx, client.ObjectKey{Name: pl.Spec.NodeName}, &node); errors.IsNotFound(err) {
+		// The scheduler metrics may still list a node that was deleted.
+		nodeExists = false
+	} else if err != nil {
 		return ctrl.Result{}, err
 	}
 	for _, deviceSpec := range pl.Spec.GPUDevices {
@@ -511,7 +514,9 @@ func (r *PlacementReconciler) checkTarget(ctx context.Context, pl *placementv1.H
 	}
 	var indexes []uint
 	var node corev1.Node
-	if err := r.Get(ctx, client.ObjectKey{Name: pl.Spec.NodeName}, &node); client.IgnoreNotFound(err) != nil {
+	if err := r.Get(ctx, client.ObjectKey{Name: pl.Spec.NodeName}, &node); errors.IsNotFound(err) {
+		return fmt.Errorf("node %s does not exist", pl.Spec.NodeName), nil
+	} else if err != nil {
 		return nil, err
 	}
 	for _, spec := range pl.Spec.GPUDevices {
