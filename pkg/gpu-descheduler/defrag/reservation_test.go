@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
@@ -155,5 +156,30 @@ func setFlag(t *testing.T, r *Runner, flag string) {
 	p.Spec.Containers[1].Command = append(p.Spec.Containers[1].Command, flag)
 	if _, err := pods.Update(context.Background(), p, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A reservation of the same name that holds another GPU must not pass for this one.
+func TestReserveReplacesAReservationForOtherGPUs(t *testing.T) {
+	ctx := context.Background()
+	stale := Reservation("ns", "placement-1")
+	stale.Object["spec"] = map[string]any{"nodeName": "n", "devices": []any{map[string]any{"uuid": "GPU-9", "memoryMiB": int64(1), "cores": int64(0)}}}
+	stale.Object["status"] = map[string]any{"phase": "Held"}
+	c := interceptor.NewClient(fake.NewClientBuilder().WithObjects(stale).Build(), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			obj.(*unstructured.Unstructured).Object["status"] = map[string]any{"phase": "Held"}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	spec := ReservationSpec{NodeName: "n", Devices: []ReservedDevice{{"GPU-0", 1, 0}}}
+	if refusal, err := Reserve(ctx, c, Reservation("ns", "placement-1"), spec); refusal != nil || err != nil {
+		t.Fatal(refusal, err)
+	}
+	got := Reservation("ns", "placement-1")
+	if err := c.Get(ctx, client.ObjectKeyFromObject(got), got); err != nil {
+		t.Fatal(err)
+	}
+	if devices, _, _ := unstructured.NestedSlice(got.Object, "spec", "devices"); len(devices) != 1 || devices[0].(map[string]any)["uuid"] != "GPU-0" {
+		t.Errorf("the old reservation was kept: %v", devices)
 	}
 }
