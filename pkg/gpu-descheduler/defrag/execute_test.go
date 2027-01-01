@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	placementv1 "gpu-descheduler/pkg/gpu-descheduler/api/v1"
 )
@@ -35,6 +36,15 @@ func executor(t *testing.T, objects ...client.Object) (*Runner, func(why string)
 			Spec: appsv1.ReplicaSetSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": name}}}})
 	}
 	r, recorder := newRunner(t, execute, kube, objects...)
+	// The API server stamps objects on creation, the fake client does not.
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetCreationTimestamp().Time.IsZero() {
+				obj.SetCreationTimestamp(metav1.Now())
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
 	return r, func(why string) []placementv1.HamiPodPlacement {
 		t.Helper()
 		r.run(context.Background())
@@ -110,6 +120,8 @@ func TestExecuteStopsAfterAFailure(t *testing.T) {
 		"does not run":      {placementv1.HamiPodPlacementStatus{Phase: "Matched", EvictedAt: ptr.To(ago(11 * time.Minute))}, 12 * time.Minute, "does not run", 1},
 		"slow failure":      {placementv1.HamiPodPlacementStatus{Phase: "Failed", Message: "late", EvictedAt: ptr.To(ago(35 * time.Minute))}, time.Hour, "late", 1},
 		"starts":            {placementv1.HamiPodPlacementStatus{Phase: "Matched", EvictedAt: ptr.To(ago(9 * time.Minute))}, 12 * time.Minute, "", 1},
+		"stuck terminating": {placementv1.HamiPodPlacementStatus{Phase: "Matched"}, 11 * time.Minute, "does not finish", 1},
+		"not evicted yet":   {placementv1.HamiPodPlacementStatus{Phase: "Matched"}, 9 * time.Minute, "", 1},
 		"no moves for both": {placementv1.HamiPodPlacementStatus{Phase: "Completed"}, time.Minute, "", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
