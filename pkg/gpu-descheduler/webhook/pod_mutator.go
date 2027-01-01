@@ -286,11 +286,14 @@ func (m *PodMutator) resolveGPUDeviceUUIDsWithKey(ctx context.Context, nodeName 
 
 		uuids = append(uuids, deviceInfo.ID)
 
-		if annotationKey == "" {
-			annotationKey = uuidkey.Build(deviceInfo.Type, deviceInfo.DeviceVendor)
-		}
-		if annotationKey == "" {
+		key := uuidkey.Build(deviceInfo.Type, deviceInfo.DeviceVendor)
+		switch {
+		case key == "":
 			validationErrors = append(validationErrors, fmt.Sprintf("gpuDevices[%d]: HAMi cannot pin a Pod to a device of type %s", i, deviceInfo.Type))
+		case annotationKey == "":
+			annotationKey = key
+		case key != annotationKey:
+			validationErrors = append(validationErrors, fmt.Sprintf("gpuDevices[%d]: %s is pinned with %s, the others with %s", i, deviceInfo.Type, key, annotationKey))
 		}
 
 		klog.V(3).InfoS("Resolved device index to UUID",

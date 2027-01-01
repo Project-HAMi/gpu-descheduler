@@ -191,6 +191,20 @@ func TestDeviceThatHAMiCannotPin(t *testing.T) {
 	}
 }
 
+// One annotation carries every UUID, and HAMi reads it per vendor.
+func TestDevicesOfTwoVendorsAreNotPinnedTogether(t *testing.T) {
+	m := newMutator()
+	gpu, _ := m.ClusterState.GetDeviceInfoByIndexOnNode("k8s-gpu-3080x2", 1)
+	gpu.Type, gpu.DeviceVendor = "AMD-MI300", "AMD"
+	_, _, err := m.resolveGPUDeviceUUIDsWithKey(t.Context(), "k8s-gpu-3080x2", []string{"gpu-0", "gpu-1"})
+	if err == nil || !strings.Contains(err.Error(), "gpuDevices[1]") {
+		t.Fatalf("got %v, want an error for gpuDevices[1]", err)
+	}
+	if _, key, err := m.resolveGPUDeviceUUIDsWithKey(t.Context(), "k8s-gpu-3080x2", []string{"gpu-0"}); err != nil || key != "nvidia.com/use-gpuuuid" {
+		t.Errorf("got %q, %v for the NVIDIA GPU alone", key, err)
+	}
+}
+
 // HAMi puts no Pod on such a GPU, so the pin would keep the Pod Pending.
 func TestUnhealthyTargetIsNotUsed(t *testing.T) {
 	const register = `[{"id":"GPU-7e6e20c7-9ebf-887b-9448-07d4a17068a8","index":0,"type":"NVIDIA","health":%v}]`
