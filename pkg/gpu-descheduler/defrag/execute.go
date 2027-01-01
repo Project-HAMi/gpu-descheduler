@@ -59,10 +59,16 @@ func (r *Runner) history(ctx context.Context, now time.Time) (history, error) {
 		case "Failed":
 			failure = pl.Status.Message
 		default:
-			if at := pl.Status.EvictedAt; at == nil || now.Sub(at.Time) < 2*moveTimeout {
+			// A Pod that is stuck terminating never gets evictedAt, so the wait
+			// must end without it.
+			since := pl.CreationTimestamp.Time
+			failure = "the move does not finish"
+			if at := pl.Status.EvictedAt; at != nil {
+				since, failure = at.Time, "the replacement does not run"
+			}
+			if now.Sub(since) < 2*moveTimeout {
 				return h, errMoving
 			}
-			failure = "the replacement does not run"
 		}
 		last := pl.CreationTimestamp.Time
 		for _, at := range []*metav1.Time{pl.Status.ConsumedAt, pl.Status.EvictedAt} {
