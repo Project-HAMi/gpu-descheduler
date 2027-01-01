@@ -11,6 +11,7 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -252,7 +253,9 @@ func parseDeviceSpec(deviceSpec string) (deviceIndex uint, corePercentage int, e
 // Improved: Returns comprehensive error list instead of failing on first error
 func (m *PodMutator) resolveGPUDeviceUUIDsWithKey(ctx context.Context, nodeName string, deviceSpecs []string) (uuids []string, annotationKey string, err error) {
 	var node corev1.Node
-	if err := m.Client.Get(ctx, client.ObjectKey{Name: nodeName}, &node); client.IgnoreNotFound(err) != nil {
+	if err := m.Client.Get(ctx, client.ObjectKey{Name: nodeName}, &node); apierrors.IsNotFound(err) {
+		return nil, "", fmt.Errorf("node %s does not exist", nodeName)
+	} else if err != nil {
 		return nil, "", err
 	}
 	var validationErrors []string

@@ -25,6 +25,9 @@ import (
 )
 
 func newMutator(nodes ...client.Object) PodMutator {
+	if len(nodes) == 0 {
+		nodes = []client.Object{&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8s-gpu-3080x2"}}}
+	}
 	return PodMutator{
 		Client:  fake.NewClientBuilder().WithObjects(nodes...).Build(),
 		Decoder: admission.NewDecoder(scheme.Scheme), ClusterState: clusterstate.NewFakeClusterState(),
@@ -188,6 +191,14 @@ func TestDeviceThatHAMiCannotPin(t *testing.T) {
 	gpu.Type, gpu.DeviceVendor = "GCU", "unknown"
 	if _, _, err := m.resolveGPUDeviceUUIDsWithKey(t.Context(), "k8s-gpu-3080x2", []string{"gpu-0"}); err == nil {
 		t.Fatal("no error")
+	}
+}
+
+// The scheduler metrics can still list a node that is gone.
+func TestDeletedNodeIsNotUsed(t *testing.T) {
+	m := newMutator(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "another-node"}})
+	if _, _, err := m.resolveGPUDeviceUUIDsWithKey(t.Context(), "k8s-gpu-3080x2", []string{"gpu-0"}); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("got %v, want an error that the node does not exist", err)
 	}
 }
 

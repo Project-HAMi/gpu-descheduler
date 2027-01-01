@@ -37,7 +37,7 @@ func TestRefusedEvictionIsNotRetried(t *testing.T) {
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "victim", Namespace: "default"}}
 	evictions := 0
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pl, pod).WithStatusSubresource(pl).
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pl, pod, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "k8s-node01"}}).WithStatusSubresource(pl).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourceCreate: func(ctx context.Context, c client.Client, sub string, obj client.Object, subObj client.Object, opts ...client.SubResourceCreateOption) error {
 				if sub == "eviction" {
