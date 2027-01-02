@@ -32,6 +32,8 @@ Upgrade with `--reset-then-reuse-values` (Helm 3.14 or later). If you set `image
 
 Everything goes into the namespace you pass with `--namespace`. The chart runs one replica and refuses more, because the webhook matches placements from the leader's memory.
 
+The webhook receives every Pod create in the cluster. To limit that, set `webhook.namespaceSelector`, for example `--set-json 'webhook.namespaceSelector={"matchLabels":{"gpu-workloads":"true"}}'`. Pods in other namespaces are then not mutated, so a placement does not pin them. `webhook.timeoutSeconds` (default 30) is how long the API server waits for an answer. `helm install --wait` can return before the webhook Pod is ready, because only one Pod may run at a time; use `kubectl rollout status` to wait for it.
+
 The webhook needs no cert-manager. The descheduler creates a CA and a certificate for its Service, keeps them in the `gpu-descheduler-webhook-cert` Secret, adds the CA to its MutatingWebhookConfiguration, and renews the certificate 90 days before it expires. If the Secret is deleted, running Pods keep serving, but a restarted Pod stays not ready until the Secret exists again: recreate it with `helm upgrade` or `kubectl create secret generic gpu-descheduler-webhook-cert -n <namespace>`, and the descheduler fills it with a new CA. To take the certificate from cert-manager instead, set `certManager.enabled=true` and `certManager.issuerName` to a ClusterIssuer.
 
 To remove it, including the TLS Secret:
