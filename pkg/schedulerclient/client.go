@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -273,10 +274,13 @@ func parseOverviewMetricLine(line string) (string, *DeviceInfoResponse, error) {
 	deviceType := labels["device_type"]
 	deviceMemoryLimitStr := labels["device_memory_limit"]
 
+	// Index 0 is a real GPU, so a bad index must not turn into one.
 	deviceIndex, err := strconv.ParseUint(deviceIndexStr, 10, 32)
 	if err != nil {
-		klog.V(5).ErrorS(err, "Invalid device index", "value", deviceIndexStr)
-		deviceIndex = 0
+		return "", nil, fmt.Errorf("invalid device_index %q of %s: %w", deviceIndexStr, deviceUUID, err)
+	}
+	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+		return "", nil, fmt.Errorf("invalid value %v of %s", value, deviceUUID)
 	}
 
 	deviceMemoryLimit, err := strconv.ParseInt(deviceMemoryLimitStr, 10, 32)

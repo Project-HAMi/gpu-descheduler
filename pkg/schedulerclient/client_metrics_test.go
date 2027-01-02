@@ -256,3 +256,25 @@ func TestParseMetricsOfAnUnsyncedScheduler(t *testing.T) {
 		}
 	}
 }
+
+func TestParseMetricsSkipsSamplesItCannotTrust(t *testing.T) {
+	const good = `hami_node_gpu_overview{node="n",device_uuid="GPU-1",device_index="1",device_memory_limit="1024"} 0` + "\n"
+	for name, bad := range map[string]string{
+		"index not a number": `hami_node_gpu_overview{node="n",device_uuid="GPU-0",device_index="x",device_memory_limit="1024"} 0`,
+		"index missing":      `hami_node_gpu_overview{node="n",device_uuid="GPU-0",device_memory_limit="1024"} 0`,
+		"index negative":     `hami_node_gpu_overview{node="n",device_uuid="GPU-0",device_index="-1",device_memory_limit="1024"} 0`,
+		"value NaN":          `hami_node_gpu_overview{node="n",device_uuid="GPU-0",device_index="0",device_memory_limit="1024"} NaN`,
+		"value infinite":     `hami_node_gpu_overview{node="n",device_uuid="GPU-0",device_index="0",device_memory_limit="1024"} +Inf`,
+		"value negative":     `hami_node_gpu_overview{node="n",device_uuid="GPU-0",device_index="0",device_memory_limit="1024"} -5`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := parseMetricsToClusterInfo(strings.NewReader(bad + "\n" + good))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(resp.Nodes) != 1 || len(resp.Nodes[0].Devices) != 1 || resp.Nodes[0].Devices[0].ID != "GPU-1" {
+				t.Errorf("got %+v, want only GPU-1", resp.Nodes)
+			}
+		})
+	}
+}
