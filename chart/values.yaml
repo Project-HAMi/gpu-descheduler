@@ -101,6 +101,12 @@ webhook:
   # down, not even HAMi or a node agent.
   failurePolicy: Ignore      # Ignore (allow Pod creation on error) or Fail (reject on error)
   reinvocationPolicy: IfNeeded
+  # Seconds the API server waits for the webhook on every Pod create.
+  timeoutSeconds: 30
+  # Empty sends the Pods of every namespace to the webhook. Pods in other
+  # namespaces are not mutated, so a placement for them is not pinned.
+  # Example: {matchLabels: {gpu-workloads: "true"}}
+  namespaceSelector: {}
 
 # ============================================================
 # Other Config

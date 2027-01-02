@@ -13,3 +13,24 @@ tests:
           value:
             matchExpressions:
               - {key: app, operator: NotIn, values: ["foo"]}
+  - it: sends Pods of every namespace by default
+    asserts:
+      - notExists:
+          path: webhooks[0].namespaceSelector
+      - equal:
+          path: webhooks[0].timeoutSeconds
+          value: 30
+  - it: limits the webhook to the namespaces and time it is given
+    set:
+      webhook:
+        timeoutSeconds: 5
+        namespaceSelector:
+          matchLabels: {gpu-workloads: "true"}
+    asserts:
+      - equal:
+          path: webhooks[0].namespaceSelector
+          value:
+            matchLabels: {gpu-workloads: "true"}
+      - equal:
+          path: webhooks[0].timeoutSeconds
+          value: 5
