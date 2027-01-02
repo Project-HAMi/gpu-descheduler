@@ -37,7 +37,7 @@ flowchart TB
 
 ```bash
 helm install gpu-descheduler oci://docker.io/projecthami/gpu-descheduler-webhook \
-  --version 0.0.3-chart --namespace kube-system
+  --version 0.0.4-chart --namespace kube-system
 kubectl get pods -n kube-system -l app=gpu-descheduler-webhook
 ```
 
